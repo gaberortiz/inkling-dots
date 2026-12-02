@@ -35,38 +35,48 @@ if (-not $admin) {
   exit 0
 }
 
+# Windows PowerShell 5.1 turns any stderr line from a native program into a terminating error
+# while $ErrorActionPreference is 'Stop'; run native tools through this and judge them by exit code.
+function Native([scriptblock]$Block) {
+  $saved = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try { & $Block } finally { $ErrorActionPreference = $saved }
+}
+
 function Invoke-Wsl([string]$User, [string]$Command) {
-  & wsl.exe -d $Distro -u $User -- bash -lc $Command
+  Native { & wsl.exe -d $Distro -u $User -- bash -lc $Command }
   if ($LASTEXITCODE -ne 0) { Die "WSL command failed ($LASTEXITCODE): $Command" }
 }
 
 if ($Uninstall) {
   Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
   Remove-Item "$([Environment]::GetFolderPath('Desktop'))\Inkling Duet.url" -ErrorAction SilentlyContinue
-  & wsl.exe --unregister $Distro
+  Native { & wsl.exe --unregister $Distro }
   Say "Removed the $Distro distro, its data, the logon task and the shortcut."
   exit 0
 }
 
 # 1. WSL2 itself.
-$null = & wsl.exe --status 2>&1
+Native { $null = & wsl.exe --status 2>&1 }
 if ($LASTEXITCODE -ne 0) {
   Say 'Turning on WSL2 (Virtual Machine Platform + WSL)'
-  & wsl.exe --install --no-distribution --web-download
+  Native { & wsl.exe --install --no-distribution --web-download }
   if ($LASTEXITCODE -ne 0) {
     dism.exe /online /enable-feature /featurename:Microsoft-Windows-Subsystem-Linux /all /norestart | Out-Null
     dism.exe /online /enable-feature /featurename:VirtualMachinePlatform /all /norestart | Out-Null
   }
   $resume = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" -Distro $Distro -Backend $Backend -Brains $Brains"
-  New-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce' -Name 'InklingDuetSetup' -Value $resume -Force | Out-Null
+  $runOnce = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce'
+  if (-not (Test-Path $runOnce)) { New-Item -Path $runOnce -Force | Out-Null }  # absent on Tiny11 and other trimmed builds
+  New-ItemProperty -Path $runOnce -Name 'InklingDuetSetup' -Value $resume -Force | Out-Null
   Say 'Restart Windows to finish turning on WSL2; setup continues by itself after you sign in.'
   exit 0
 }
-& wsl.exe --update --web-download | Out-Null
-& wsl.exe --set-default-version 2 | Out-Null
+Native { & wsl.exe --update --web-download 2>&1 | Out-Null }
+Native { & wsl.exe --set-default-version 2 2>&1 | Out-Null }
 
 # 2. A private Ubuntu 24.04 distro, imported from Canonical's WSL image (checksum verified).
-$distros = (& wsl.exe --list --quiet) -replace "`0", '' | Where-Object { $_ -ne '' }
+$distros = Native { (& wsl.exe --list --quiet 2>$null) -replace "`0", '' | Where-Object { $_ -ne '' } }
 if ($distros -notcontains $Distro) {
   Say "Downloading Ubuntu 24.04 for WSL"
   New-Item -ItemType Directory -Force -Path $InstallRoot | Out-Null
@@ -77,7 +87,7 @@ if ($distros -notcontains $Distro) {
   $have = (Get-FileHash $tar -Algorithm SHA256).Hash.ToLower()
   if (-not $want -or $want.ToLower() -ne $have) { Die "Ubuntu image checksum mismatch ($have)" }
   Say "Importing it as WSL distro '$Distro'"
-  & wsl.exe --import $Distro (Join-Path $InstallRoot 'disk') $tar --version 2
+  Native { & wsl.exe --import $Distro (Join-Path $InstallRoot 'disk') $tar --version 2 }
   if ($LASTEXITCODE -ne 0) { Die 'wsl --import failed' }
   Remove-Item $tar
 }
@@ -90,15 +100,15 @@ id duet >/dev/null 2>&1 || useradd -m -s /bin/bash -G sudo duet
 echo 'duet ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/90-duet && chmod 440 /etc/sudoers.d/90-duet
 printf '[boot]\nsystemd=true\n\n[user]\ndefault=duet\n\n[interop]\nappendWindowsPath=false\n' > /etc/wsl.conf
 '@
-& wsl.exe --terminate $Distro | Out-Null
+Native { & wsl.exe --terminate $Distro 2>&1 | Out-Null }
 Start-Sleep -Seconds 3
 
 # 4. Copy this folder in (the Linux side runs from its own disk, not /mnt/c) and install.
 Say 'Copying Inkling Duet into WSL'
-$src = (& wsl.exe -d $Distro -u duet -- wslpath -a "$Repo").Trim()
+$src = (Native { & wsl.exe -d $Distro -u duet -- wslpath -a "$Repo" }).Trim()
 Invoke-Wsl duet "rm -rf ~/inkling-duet.new && cp -r '$src' ~/inkling-duet.new && rm -rf ~/inkling-duet/.venv && mkdir -p ~/inkling-duet && cp -rT ~/inkling-duet.new ~/inkling-duet && rm -rf ~/inkling-duet.new && chmod +x ~/inkling-duet/install.sh"
 Say 'Running install.sh inside WSL (this takes a while the first time)'
-& wsl.exe -d $Distro -u duet -- bash -lc "cd ~/inkling-duet && ./install.sh --backend $Backend --brains $Brains"
+Native { & wsl.exe -d $Distro -u duet -- bash -lc "cd ~/inkling-duet && ./install.sh --backend $Backend --brains $Brains" }
 if ($LASTEXITCODE -ne 0) { Die 'install.sh failed; rerun this script after fixing the error above.' }
 
 # 5. Keep the distro running: WSL stops idle distros, which would stop the services.

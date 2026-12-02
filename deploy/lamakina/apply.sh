@@ -14,7 +14,7 @@ echo "Backed up to $backup"
 cd "$REPO/app"
 sudo install -m 644 config.py server.py hermes_constants.py teaching.py desktop_viewer_auth.py lease.py rfb_filter.py "$DEST/"
 sudo install -m 755 duet_agent.py "$DEST/"
-sudo install -m 644 static/index.html static/style.css static/viewer.js "$DEST/static/"
+sudo install -m 644 static/index.html static/style.css static/viewer.js static/login.html static/login.css static/login.js "$DEST/static/"
 sudo install -d /etc/systemd/system/agent-hub-desktop-viewer.service.d
 printf '[Service]\nEnvironmentFile=%s\n' "$ENV" | sudo tee /etc/systemd/system/agent-hub-desktop-viewer.service.d/inkling-duet.conf >/dev/null
 

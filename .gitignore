@@ -8,3 +8,20 @@ app/static/novnc/
 .taste-skill/
 shots/
 graphify-out/cache/
+
+# Credentials never belong in this repo; install.sh creates these per machine.
+vm_access/
+guest_access*
+known_hosts
+viewer-auth.json
+desktop-viewer-auth.json
+credentials.json
+device-key.json
+.config/manicode/
+paperclip-session.json
+*.pem
+*.key
+id_ed25519*
+id_rsa*
+deploy/lamakina/inkling-duet.env
+!deploy/lamakina/inkling-duet.env.example

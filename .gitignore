@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.pyc
+app/static/novnc/
+.env
+*.env
+!.env.example
+.taste-skill/
+shots/
+graphify-out/cache/

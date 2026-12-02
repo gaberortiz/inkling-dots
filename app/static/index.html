@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en" data-radius="sharp">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Inkling Duet</title>
+  <meta name="description" content="Watch and steer an AI agent working in its own desktop.">
+  <meta name="theme-color" content="#eef0f3" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0b0c0e" media="(prefers-color-scheme: dark)">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%231f2de6'/%3E%3Ccircle cx='12' cy='16' r='5' fill='%23fff'/%3E%3Ccircle cx='21' cy='16' r='5' fill='none' stroke='%23fff' stroke-width='2.5'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Reddit+Sans:wght@400..700&family=JetBrains+Mono:wght@400..500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/style.css">
+  <script>if(location.pathname==='/embed'||window.top!==window.self)document.documentElement.classList.add('embedded');</script>
+</head>
+<body>
+  <a class="skip" href="#duet-input">Skip to the chat</a>
+
+  <header class="bar">
+    <div class="brand">
+      <svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="6"/><circle cx="12" cy="16" r="5" class="mark-a"/><circle cx="21" cy="16" r="5" class="mark-b"/></svg>
+      <span class="name">Inkling Duet</span>
+      <span class="pill" id="status-pill"><span class="dot" aria-hidden="true"></span><span id="status" role="status">Connecting…</span></span>
+    </div>
+    <nav class="actions" aria-label="Desktop control">
+      <button id="take" class="btn primary">Take over</button>
+      <button id="release" class="btn">Hand back</button>
+      <button id="force" class="btn danger" hidden>Force hand back</button>
+      <span class="sep" aria-hidden="true"></span>
+      <button id="teach-btn" class="btn ghost" title="Show a task on screen to save it as a reusable skill">Teach a task</button>
+      <button id="reconnect" class="btn ghost icon" title="Reconnect the screen" aria-label="Reconnect the screen">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M15.5 6.5A6.5 6.5 0 1 0 16.4 12"/><path d="M16 2.5v4h-4"/></svg>
+      </button>
+      <button id="duet-toggle" class="btn ghost icon" title="Show or hide the chat" aria-label="Show or hide the chat" aria-controls="duet-panel">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="3.5" width="15" height="13" rx="1.5"/><path d="M12.5 3.5v13"/></svg>
+      </button>
+    </nav>
+  </header>
+
+  <div id="teaching-bar" class="teaching" hidden>
+    <div class="teaching-left">
+      <span class="rec" aria-hidden="true"></span>
+      <span id="teaching-title-display">Teaching: <strong>Untitled</strong></span>
+      <span id="step-counter" class="count">0 steps recorded</span>
+    </div>
+    <div class="teaching-right">
+      <label class="visually-hidden" for="step-note-input">Milestone note</label>
+      <input id="step-note-input" type="text" placeholder="Note a milestone or the text you typed">
+      <button id="add-note-btn" class="btn">Add note</button>
+      <button id="finish-teach-btn" class="btn primary">Save lesson</button>
+      <button id="cancel-teach-btn" class="btn danger">Discard</button>
+    </div>
+  </div>
+
+  <main class="workspace">
+    <section class="stage" aria-label="Agent desktop">
+      <div class="stage-head">
+        <span class="stage-title">Desktop</span>
+        <span class="stage-meta mono">1280 × 800</span>
+        <p id="hint" class="stage-hint">Take over to use the mouse and keyboard.</p>
+      </div>
+      <div id="screen"></div>
+    </section>
+
+    <aside id="duet-panel" class="chat" aria-label="Duet chat">
+      <div class="chat-head">
+        <div class="chat-title">
+          <h1>Duet</h1>
+          <span id="duet-status" class="duet-badge">Idle</span>
+        </div>
+        <div class="chat-tools">
+          <button id="duet-stop" class="btn danger small" disabled>Stop</button>
+          <button id="duet-clear" class="btn ghost small">New chat</button>
+        </div>
+      </div>
+      <div class="brain">
+        <label for="duet-model">Brain</label>
+        <div class="select">
+          <select id="duet-model">
+            <option value="freebuff:deepseek">DeepSeek V4.1 Flash · Freebuff</option>
+          </select>
+        </div>
+      </div>
+      <div id="duet-feed" class="feed" aria-live="polite">
+        <div class="duet-empty">Tell Duet what to do in the desktop. Take over at any point to sign in or pass a code, then hand back.</div>
+      </div>
+      <form id="duet-form" class="composer">
+        <label class="visually-hidden" for="duet-input">Message Duet</label>
+        <textarea id="duet-input" rows="2" placeholder="Book the 9:40 train, fill in the form, compare these three pages…"></textarea>
+        <button id="duet-send" type="submit" class="btn primary send" aria-label="Send message">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h11"/><path d="M10.5 5.5 15 10l-4.5 4.5"/></svg>
+        </button>
+      </form>
+    </aside>
+  </main>
+
+  <div id="teach-modal" class="modal" hidden>
+    <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="teach-heading">
+      <div class="dialog-head">
+        <h2 id="teach-heading">Teach a task</h2>
+        <button id="close-modal-x" class="btn ghost icon" aria-label="Close">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5 5 15"/></svg>
+        </button>
+      </div>
+      <p class="dialog-copy">Do the task once on the desktop. Your clicks, keys and notes are saved as a skill the agent can follow.</p>
+      <div class="field">
+        <label for="teach-title">Task name</label>
+        <input id="teach-title" type="text" placeholder="Find the verification code in Gmail" required>
+      </div>
+      <div class="field">
+        <label for="teach-desc">What done looks like</label>
+        <textarea id="teach-desc" rows="3" placeholder="The six-digit code is copied and the tab is closed"></textarea>
+      </div>
+      <div class="dialog-actions">
+        <button id="close-teach-modal-btn" class="btn ghost">Cancel</button>
+        <button id="start-teach-confirm-btn" class="btn primary">Start recording</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="success-modal" class="modal" hidden>
+    <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="success-heading">
+      <div class="dialog-head">
+        <h2 id="success-heading">Lesson saved</h2>
+        <button id="close-success-x" class="btn ghost icon" aria-label="Close">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5 5 15"/></svg>
+        </button>
+      </div>
+      <p id="success-message" class="dialog-copy"></p>
+      <div class="slug mono">skill · <span id="success-skill-slug"></span></div>
+      <div class="dialog-actions">
+        <button id="close-success-btn" class="btn primary">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/static/viewer.js"></script>
+</body>
+</html>

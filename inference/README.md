@@ -1,0 +1,17 @@
+# Local brain (optional)
+
+Duet's `local` brain is any OpenAI-compatible endpoint that does tool calling and vision. The
+reference setup is Inkling-2-Mini-Uncensored (IQ3_S, 12.4 GB, plus its 610 MB `mmproj`) on
+llama.cpp built with `GGML_VULKAN=ON` (or CUDA/ROCm), about 23 tok/s on a 12 GB Radeon.
+
+1. Build llama.cpp from master (it has the Inkling parser and looped-MoE support).
+2. Put the two GGUF files where `preset.ini` points, or edit the paths.
+3. `llama-server --models-preset preset.ini --models-max 1 --host 127.0.0.1 --port 8084 --jinja`
+4. In `~/.config/inkling-duet/duet.env`: `DUET_BRAINS=local,freebuff` and restart `inkling-duet`.
+
+Inside WSL, a GPU build needs the WSL GPU driver; without one, use the Freebuff brain.
+
+Lessons learned on LaMakina:
+- A global `--reasoning off` made Inkling loop on an empty thinking block whenever tools were present;
+  the per-model `reasoning = auto` above fixes it.
+- Bigger batches (1024/512) took prompt evaluation from 51 to 81 tok/s.

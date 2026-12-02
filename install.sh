@@ -1,0 +1,215 @@
+#!/bin/bash
+# Inkling Duet installer for Ubuntu/Debian, native or inside WSL2.
+#
+#   ./install.sh                     everything, Docker desktop, Freebuff brain (the easy path)
+#   ./install.sh --backend kvm       the desktop as a KVM VM instead of a container
+#   ./install.sh --brains freebuff,local,agy
+#   ./install.sh --bind 0.0.0.0      listen beyond localhost (asks for a viewer password)
+#   ./install.sh --set-password      (re)set the viewer password
+#   ./install.sh --doctor            check an existing install
+#   ./install.sh --uninstall         stop and remove the services (keeps your data)
+set -euo pipefail
+REPO=$(cd "$(dirname "$0")" && pwd)
+CONF_DIR=$HOME/.config/inkling-duet
+ENV_FILE=$CONF_DIR/duet.env
+STATE=$HOME/.local/share/inkling-duet
+VENV=$REPO/.venv
+BACKEND='' BRAINS='' BIND='' ACTION=install
+
+say()  { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
+warn() { printf '\033[1;33m!!\033[0m %s\n' "$*" >&2; }
+die()  { printf '\033[1;31mxx\033[0m %s\n' "$*" >&2; exit 1; }
+is_wsl() { grep -qiE 'microsoft|wsl' /proc/version 2>/dev/null; }
+
+while [ $# -gt 0 ]; do
+  case $1 in
+    --backend) BACKEND=$2; shift 2 ;;
+    --brains) BRAINS=$2; shift 2 ;;
+    --bind) BIND=$2; shift 2 ;;
+    --set-password) ACTION=password; shift ;;
+    --doctor) ACTION=doctor; shift ;;
+    --uninstall) ACTION=uninstall; shift ;;
+    -h|--help) sed -n 2,12p "$0"; exit 0 ;;
+    *) die "unknown option $1 (see --help)" ;;
+  esac
+done
+
+env_get() { [ -f "$ENV_FILE" ] && sed -n "s/^$1=//p" "$ENV_FILE" | tail -1 || true; }
+env_set() {
+  mkdir -p "$CONF_DIR"; touch "$ENV_FILE"; chmod 600 "$ENV_FILE"
+  if grep -q "^$1=" "$ENV_FILE"; then sed -i "s#^$1=.*#$1=$2#" "$ENV_FILE"; else echo "$1=$2" >> "$ENV_FILE"; fi
+}
+
+set_password() {
+  say "Set the viewer login (username duet)"
+  "$VENV/bin/python" "$REPO/app/desktop_viewer_auth.py" "$STATE/viewer-auth.json" duet
+}
+
+need_systemd() {
+  if [ "$(ps -p 1 -o comm= 2>/dev/null)" != systemd ]; then
+    if is_wsl; then
+      warn "systemd is off in this WSL distro. Turning it on in /etc/wsl.conf."
+      sudo sh -c 'grep -q "^\[boot\]" /etc/wsl.conf 2>/dev/null || printf "\n[boot]\nsystemd=true\n" >> /etc/wsl.conf'
+      sudo sed -i 's/^systemd=.*/systemd=true/' /etc/wsl.conf
+      die "Run 'wsl --shutdown' in Windows, open Ubuntu again and rerun ./install.sh (windows/install.ps1 does this for you)."
+    fi
+    die "systemd is required to run the services."
+  fi
+}
+
+doctor() {
+  local ok=0
+  check() { if eval "$2" >/dev/null 2>&1; then printf '  \033[32mready\033[0m  %s\n' "$1"; else printf '  \033[31mfix\033[0m    %s — %s\n' "$1" "$3"; ok=1; fi; }
+  # shellcheck disable=SC1090
+  set -a; [ -f "$ENV_FILE" ] && . "$ENV_FILE"; set +a
+  local port=${DUET_BIND_PORT:-8815}
+  echo "Inkling Duet doctor"
+  check "config $ENV_FILE" "test -f $ENV_FILE" "run ./install.sh"
+  check "python env" "$VENV/bin/python -c 'import aiohttp, mcp'" "run ./install.sh"
+  check "noVNC" "test -f $REPO/app/static/novnc/core/rfb.js" "run ./install.sh"
+  check "viewer service" "systemctl is-active inkling-duet" "sudo journalctl -u inkling-duet -n 50"
+  check "viewer answers on :$port" "curl -fsS http://127.0.0.1:$port/health" "sudo journalctl -u inkling-duet -n 50"
+  case ${DUET_TRANSPORT:-docker} in
+    docker) check "desktop container" "docker exec inkling-duet-desktop test -S /home/hermes/.agent-desktop/rfb.sock" "cd desktop && docker compose -f docker/compose.yml up -d --build" ;;
+    ssh) check "desktop VM over ssh" "ssh -F /dev/null -i $STATE/vm_access/guest_access -o BatchMode=yes -o UserKnownHostsFile=$STATE/vm_access/known_hosts ${DUET_SSH_TARGET:-x} test -S /home/hermes/.agent-desktop/rfb.sock" "desktop/kvm/create-vm.sh" ;;
+  esac
+  case ,${DUET_BRAINS:-freebuff}, in *,freebuff,*)
+    check "freebuff bridge" "curl -fsS http://127.0.0.1:8817/health" "sudo systemctl restart duet-freebuff-bridge"
+    check "freebuff signed in" "test -s $HOME/.config/manicode/credentials.json" "run: freebuff login" ;; esac
+  case ,${DUET_BRAINS:-}, in *,local,*)
+    check "local model at ${DUET_LLM_URL:-http://127.0.0.1:8084}" "curl -fsS ${DUET_LLM_URL%/chat/completions}/models" "start llama-server (inference/README.md)" ;; esac
+  case ,${DUET_BRAINS:-}, in *,agy,*)
+    check "antigravity bridge" "curl -fsS http://127.0.0.1:8816/health" "sudo systemctl restart duet-agy-bridge" ;; esac
+  return $ok
+}
+
+write_unit() {  # name, description, exec, extra env lines
+  sudo tee "/etc/systemd/system/$1.service" >/dev/null <<UNIT
+[Unit]
+Description=$2
+After=network-online.target docker.service libvirtd.service
+Wants=network-online.target
+
+[Service]
+User=$USER
+Group=$(id -gn)
+EnvironmentFile=$ENV_FILE
+Environment=HOME=$HOME
+Environment=PATH=$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin
+WorkingDirectory=$REPO/app
+ExecStart=$3
+Restart=on-failure
+RestartSec=3
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+}
+
+uninstall() {
+  for u in inkling-duet duet-freebuff-bridge duet-agy-bridge; do
+    sudo systemctl disable --now "$u" 2>/dev/null || true
+    sudo rm -f "/etc/systemd/system/$u.service"
+  done
+  sudo systemctl daemon-reload
+  docker rm -f inkling-duet-desktop 2>/dev/null || true
+  say "Services removed. Your config ($CONF_DIR) and data ($STATE) are kept."
+}
+
+install() {
+  need_systemd
+  [ -n "$BACKEND" ] || BACKEND=$(env_get DUET_BACKEND); [ -n "$BACKEND" ] || BACKEND=docker
+  [ -n "$BRAINS" ] || BRAINS=$(env_get DUET_BRAINS); [ -n "$BRAINS" ] || BRAINS=freebuff
+  [ -n "$BIND" ] || BIND=$(env_get DUET_BIND_HOST); [ -n "$BIND" ] || BIND=127.0.0.1
+  case $BACKEND in docker|kvm) ;; *) die "--backend must be docker or kvm" ;; esac
+  is_wsl && say "Running inside WSL2: Windows reaches this at http://localhost:8815"
+
+  say "Installing system packages"
+  local pkgs=(python3 python3-venv curl ca-certificates tmux git openssh-client)
+  case ,$BRAINS, in *,freebuff,*) command -v npm >/dev/null || pkgs+=(nodejs npm) ;; esac
+  if [ "$BACKEND" = docker ]; then
+    command -v docker >/dev/null || pkgs+=(docker.io)
+    docker compose version >/dev/null 2>&1 || pkgs+=(docker-compose-v2)
+  else
+    pkgs+=(qemu-system-x86 qemu-utils libvirt-daemon-system virtinst cloud-image-utils ovmf)
+  fi
+  sudo apt-get update -qq
+  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${pkgs[@]}"
+
+  say "Python environment"
+  python3 -m venv "$VENV"
+  "$VENV/bin/pip" install -q --upgrade pip
+  "$VENV/bin/pip" install -q -r "$REPO/requirements.txt"
+  [ -f "$REPO/app/static/novnc/core/rfb.js" ] || "$VENV/bin/python" "$REPO/app/fetch_novnc.py"
+
+  mkdir -p "$STATE" "$CONF_DIR"; chmod 700 "$STATE"
+  [ -f "$ENV_FILE" ] || install -m 600 "$REPO/.env.example" "$ENV_FILE"
+  env_set DUET_BACKEND "$BACKEND"
+  env_set DUET_BRAINS "$BRAINS"
+  env_set DUET_BIND_HOST "$BIND"
+  env_set DUET_STATE_DIR "$STATE"
+  env_set DUET_PYTHON "$VENV/bin/python"
+
+  if [ "$BACKEND" = docker ]; then
+    say "Building the desktop container (first build downloads ~1.5 GB)"
+    sudo systemctl enable --now docker
+    getent group docker | grep -qw "$USER" || sudo usermod -aG docker "$USER"
+    sudo docker compose -f "$REPO/desktop/docker/compose.yml" up -d --build
+    env_set DUET_TRANSPORT docker
+  else
+    say "Creating the desktop VM"
+    sudo systemctl enable --now libvirtd
+    sudo virsh -c qemu:///system net-autostart default >/dev/null 2>&1 || true
+    sudo virsh -c qemu:///system net-start default >/dev/null 2>&1 || true
+    getent group libvirt | grep -qw "$USER" || sudo usermod -aG libvirt,kvm "$USER"
+    target=$(sudo -u "$USER" sg libvirt -c "DUET_STATE_DIR=$STATE $REPO/desktop/kvm/create-vm.sh" | tee /dev/stderr | sed -n 's/^DUET_SSH_TARGET=//p' | tail -1)
+    [ -n "$target" ] || die "VM creation did not finish; rerun ./install.sh --backend kvm once it is up."
+    env_set DUET_TRANSPORT ssh
+    env_set DUET_SSH_TARGET "$target"
+  fi
+
+  case ,$BRAINS, in *,freebuff,*)
+    if ! command -v freebuff >/dev/null && [ ! -x "$HOME/.local/bin/freebuff" ]; then
+      say "Installing Freebuff"
+      npm install -g --prefix "$HOME/.local" freebuff
+    fi
+    write_unit duet-freebuff-bridge "Freebuff (DeepSeek) brain bridge for Inkling Duet" "$VENV/bin/python $REPO/bridges/duet-freebuff-bridge.py"
+    ;; esac
+  case ,$BRAINS, in *,agy,*)
+    command -v agy >/dev/null || warn "agy (Antigravity CLI) is not on PATH; the agy brain will error until it is installed and signed in."
+    write_unit duet-agy-bridge "Antigravity CLI brain bridge for Inkling Duet" "$VENV/bin/python $REPO/bridges/duet-agy-bridge.py"
+    ;; esac
+  if [ "$BIND" != 127.0.0.1 ] && [ "$BIND" != localhost ] && [ ! -f "$STATE/viewer-auth.json" ]; then
+    set_password
+  fi
+  write_unit inkling-duet "Inkling Duet viewer and agent" "$VENV/bin/python $REPO/app/server.py"
+  sudo systemctl daemon-reload
+  for u in inkling-duet duet-freebuff-bridge duet-agy-bridge; do
+    [ -f "/etc/systemd/system/$u.service" ] && sudo systemctl enable --now "$u" && sudo systemctl restart "$u"
+  done
+
+  case ,$BRAINS, in *,freebuff,*)
+    if [ ! -s "$HOME/.config/manicode/credentials.json" ]; then
+      warn "Freebuff needs a one-time sign-in."
+      if [ -t 0 ]; then
+        read -rp "Sign in to Freebuff now? [Y/n] " a
+        [ "${a:-y}" = n ] || PATH=$HOME/.local/bin:$PATH freebuff login
+      else
+        warn "Run 'freebuff login' once, then it works headless."
+      fi
+    fi ;; esac
+
+  sleep 2
+  echo
+  doctor || true
+  echo
+  say "Open http://localhost:$(env_get DUET_BIND_PORT | grep . || echo 8815) — settings live in $ENV_FILE"
+}
+
+case $ACTION in
+  install) install ;;
+  doctor) doctor ;;
+  password) set_password; sudo systemctl restart inkling-duet 2>/dev/null || true ;;
+  uninstall) uninstall ;;
+esac

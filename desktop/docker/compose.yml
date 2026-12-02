@@ -1,0 +1,15 @@
+services:
+  desktop:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    image: inkling-duet-desktop:latest
+    container_name: inkling-duet-desktop
+    hostname: duet-desktop
+    restart: unless-stopped
+    shm_size: 2gb
+    network_mode: bridge
+    volumes:
+      - duet-home:/home/hermes
+volumes:
+  duet-home:

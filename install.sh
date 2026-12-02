@@ -74,7 +74,7 @@ doctor() {
     ssh) check "desktop VM over ssh" "ssh -F /dev/null -i $STATE/vm_access/guest_access -o BatchMode=yes -o UserKnownHostsFile=$STATE/vm_access/known_hosts ${DUET_SSH_TARGET:-x} test -S /home/hermes/.agent-desktop/rfb.sock" "desktop/kvm/create-vm.sh" ;;
   esac
   case ,${DUET_BRAINS:-freebuff}, in *,freebuff,*)
-    check "freebuff bridge" "curl -fsS http://127.0.0.1:8817/health" "sudo systemctl restart duet-freebuff-bridge"
+    check "freebuff bridge" "curl -fsS http://127.0.0.1:8827/health" "sudo systemctl restart duet-freebuff-bridge"
     check "freebuff signed in" "test -s $HOME/.config/manicode/credentials.json" "run: freebuff login" ;; esac
   case ,${DUET_BRAINS:-}, in *,local,*)
     check "local model at ${DUET_LLM_URL:-http://127.0.0.1:8084}" "curl -fsS ${DUET_LLM_URL%/chat/completions}/models" "start llama-server (inference/README.md)" ;; esac

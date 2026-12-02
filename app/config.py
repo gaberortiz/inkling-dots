@@ -54,7 +54,7 @@ GUEST_HOME = _env('DUET_GUEST_HOME', '/home/hermes')
 LLM_URL = _env('DUET_LLM_URL', 'http://127.0.0.1:8084/v1/chat/completions')
 LOCAL_MODEL = _env('DUET_MODEL', 'Inkling-2-Mini-Uncensored')
 AGY_URL = _env('DUET_AGY_URL', 'http://127.0.0.1:8816/turn')
-FREEBUFF_URL = _env('DUET_FREEBUFF_URL', 'http://127.0.0.1:8817/turn')
+FREEBUFF_URL = _env('DUET_FREEBUFF_URL', 'http://127.0.0.1:8827/turn')
 BRAINS = _list('DUET_BRAINS', 'local,freebuff,agy')
 DEFAULT_BRAIN = _env('DUET_DEFAULT_BRAIN', '')
 

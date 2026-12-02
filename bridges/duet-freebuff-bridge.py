@@ -22,7 +22,7 @@ from pathlib import Path
 from aiohttp import web
 
 HOST = os.environ.get('FREEBUFF_BRIDGE_HOST', '127.0.0.1')
-PORT = int(os.environ.get('FREEBUFF_BRIDGE_PORT', '8817'))
+PORT = int(os.environ.get('FREEBUFF_BRIDGE_PORT', '8827'))
 FREEBUFF_BIN = os.environ.get('FREEBUFF_BIN') or shutil.which('freebuff') or 'freebuff'
 WORK_ROOT = Path(os.environ.get('FREEBUFF_WORK_DIR', '/tmp/duet-freebuff'))
 # The picker entry to select, matched as a prefix of the line; the trailing bullet keeps

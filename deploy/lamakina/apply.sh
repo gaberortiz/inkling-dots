@@ -47,5 +47,5 @@ sudo systemctl daemon-reload
 sudo systemctl restart agent-hub-desktop-viewer
 sleep 4
 systemctl is-active agent-hub-desktop-viewer
-curl -fsS http://127.0.0.1:8817/health && echo
+curl -fsS http://127.0.0.1:8827/health && echo
 [ -s "$HOME/.config/manicode/credentials.json" ] || echo "Next: run 'freebuff login' once so the DeepSeek brain can sign in."

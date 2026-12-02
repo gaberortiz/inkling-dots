@@ -1,0 +1,158 @@
+{
+  "app/config.py": {
+    "mtime": 1796221522.8889046,
+    "seen": 1796242119.3671467,
+    "ast_hash": "9e582f01ab44f869a87d43e833ed2d74",
+    "semantic_hash": "9e582f01ab44f869a87d43e833ed2d74"
+  },
+  "app/desktop_viewer_auth.py": {
+    "mtime": 1796219702.16519,
+    "seen": 1796242119.367156,
+    "ast_hash": "4b98ac877bbd334200bbce1d0e46de3c",
+    "semantic_hash": "4b98ac877bbd334200bbce1d0e46de3c"
+  },
+  "app/duet_agent.py": {
+    "mtime": 1796219871.5455086,
+    "seen": 1796242119.3671606,
+    "ast_hash": "c6a86eb23a9a51194b1bfdaa62039d89",
+    "semantic_hash": "c6a86eb23a9a51194b1bfdaa62039d89"
+  },
+  "app/fetch_novnc.py": {
+    "mtime": 1792072704.8011632,
+    "seen": 1796242119.367163,
+    "ast_hash": "43c1da4612b0400f31d4530d367c3b07",
+    "semantic_hash": "43c1da4612b0400f31d4530d367c3b07"
+  },
+  "app/hermes_constants.py": {
+    "mtime": 1796219690.9515488,
+    "seen": 1796242119.367165,
+    "ast_hash": "45006d39da2a8182a40ae65c222613fc",
+    "semantic_hash": "45006d39da2a8182a40ae65c222613fc"
+  },
+  "app/lease.py": {
+    "mtime": 1792072261.2710762,
+    "seen": 1796242119.3671665,
+    "ast_hash": "3fde81b0a2a1fbe3883171fe4b6bdc34",
+    "semantic_hash": "3fde81b0a2a1fbe3883171fe4b6bdc34"
+  },
+  "app/novnc-integrity.json": {
+    "mtime": 1792072705.4273617,
+    "seen": 1796242119.3671687,
+    "ast_hash": "342e0341d278f95aaaaaec57ae5993bc",
+    "semantic_hash": "342e0341d278f95aaaaaec57ae5993bc"
+  },
+  "app/rfb_filter.py": {
+    "mtime": 1792072261.2711303,
+    "seen": 1796242119.3671703,
+    "ast_hash": "cf7c5f93d74469619c9be7cacf0a1598",
+    "semantic_hash": "cf7c5f93d74469619c9be7cacf0a1598"
+  },
+  "app/server.py": {
+    "mtime": 1796219702.1681893,
+    "seen": 1796242119.3671718,
+    "ast_hash": "87c6ab302a45076ccd1786d6cae95c9c",
+    "semantic_hash": "87c6ab302a45076ccd1786d6cae95c9c"
+  },
+  "app/static/login.js": {
+    "mtime": 1792073887.8202257,
+    "seen": 1796242119.3671732,
+    "ast_hash": "062a44db35f857afb40c3206ffafcb8f",
+    "semantic_hash": "062a44db35f857afb40c3206ffafcb8f"
+  },
+  "app/static/viewer.js": {
+    "mtime": 1796220644.5450323,
+    "seen": 1796242119.3671744,
+    "ast_hash": "378f9d75103aec976e221c9d4e89444d",
+    "semantic_hash": "378f9d75103aec976e221c9d4e89444d"
+  },
+  "app/teaching.py": {
+    "mtime": 1796219690.9722438,
+    "seen": 1796242119.3671763,
+    "ast_hash": "693e68f83c4157b661b5170602268b16",
+    "semantic_hash": "693e68f83c4157b661b5170602268b16"
+  },
+  "bridges/duet-agy-bridge.py": {
+    "mtime": 1796220484.1715918,
+    "seen": 1796242119.3671777,
+    "ast_hash": "fa992bf5ee5e5a844648e13cee798ee1",
+    "semantic_hash": "fa992bf5ee5e5a844648e13cee798ee1"
+  },
+  "bridges/duet-freebuff-bridge.py": {
+    "mtime": 1796219832.7925394,
+    "seen": 1796242119.3671792,
+    "ast_hash": "159e7f8e1890e2c480e41c0e18b6544b",
+    "semantic_hash": "159e7f8e1890e2c480e41c0e18b6544b"
+  },
+  "deploy/lamakina/apply.sh": {
+    "mtime": 1796221566.324618,
+    "seen": 1796242119.3671806,
+    "ast_hash": "b63b27bd5ab2546be91735dfa4a6590e",
+    "semantic_hash": "b63b27bd5ab2546be91735dfa4a6590e"
+  },
+  "desktop/docker/compose.yml": {
+    "mtime": 1796220241.778513,
+    "seen": 1796242119.367182,
+    "ast_hash": "70cd86da0a593951202418520fc7b366",
+    "semantic_hash": "70cd86da0a593951202418520fc7b366"
+  },
+  "desktop/docker/entrypoint.sh": {
+    "mtime": 1796220241.775836,
+    "seen": 1796242119.3671834,
+    "ast_hash": "b8c572a993c73ef3a9c1487325c8b968",
+    "semantic_hash": "b8c572a993c73ef3a9c1487325c8b968"
+  },
+  "desktop/guest-setup.sh": {
+    "mtime": 1796221420.4903173,
+    "seen": 1796242119.367185,
+    "ast_hash": "d11e71ce0403f74e1d8bf537fc460f87",
+    "semantic_hash": "d11e71ce0403f74e1d8bf537fc460f87"
+  },
+  "desktop/kvm/create-vm.sh": {
+    "mtime": 1796220409.2044518,
+    "seen": 1796242119.3671865,
+    "ast_hash": "d0bc9e0e43286680fa77ebf38d308be7",
+    "semantic_hash": "d0bc9e0e43286680fa77ebf38d308be7"
+  },
+  "install.sh": {
+    "mtime": 1796220468.641847,
+    "seen": 1796242119.367188,
+    "ast_hash": "ab196499b9ab081e6de439f75587b63f",
+    "semantic_hash": "ab196499b9ab081e6de439f75587b63f"
+  },
+  "windows/install.ps1": {
+    "mtime": 1796220526.4632657,
+    "seen": 1796242119.3671894,
+    "ast_hash": "53f125021d730c9c037d73f3e823aacd",
+    "semantic_hash": "53f125021d730c9c037d73f3e823aacd"
+  },
+  "README.md": {
+    "mtime": 1796241917.9999232,
+    "seen": 1796242119.367191,
+    "ast_hash": "5161feffb3303904ae798186f0c8d317",
+    "semantic_hash": "5161feffb3303904ae798186f0c8d317"
+  },
+  "app/static/index.html": {
+    "mtime": 1796220586.9396467,
+    "seen": 1796242119.3671925,
+    "ast_hash": "44f9bf2ef6bd86060b2abb41c1ae215d",
+    "semantic_hash": "44f9bf2ef6bd86060b2abb41c1ae215d"
+  },
+  "app/static/login.html": {
+    "mtime": 1792073887.82018,
+    "seen": 1796242119.3671942,
+    "ast_hash": "dd00454c0e77ecf5a3a7a75f05c9afe3",
+    "semantic_hash": "dd00454c0e77ecf5a3a7a75f05c9afe3"
+  },
+  "inference/README.md": {
+    "mtime": 1796221590.1974561,
+    "seen": 1796242119.3671954,
+    "ast_hash": "c8674d0e6f6ee433f12528fc0bd060cf",
+    "semantic_hash": "c8674d0e6f6ee433f12528fc0bd060cf"
+  },
+  "requirements.txt": {
+    "mtime": 1796220483.8579848,
+    "seen": 1796242119.3671963,
+    "ast_hash": "faa505a16a9a8e8c2e4df28a32f1c43a",
+    "semantic_hash": "faa505a16a9a8e8c2e4df28a32f1c43a"
+  }
+}

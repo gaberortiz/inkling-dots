@@ -1,1 +1,25 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sign in · Agent Desktop VM</title><link rel="stylesheet" href="/static/login.css"></head><body><main><h1>Agent Desktop VM</h1><p>Sign in with your Agent Hub credentials to watch or take over.</p><form id="login"><label>Username<input id="username" name="username" autocomplete="username" required></label><label>Password<input id="password" name="password" type="password" autocomplete="current-password" required></label><button type="submit">Connect desktop</button><p id="error" role="alert"></p></form></main><script type="module" src="/static/login.js"></script></body></html>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Sign in · Inkling Duet</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Reddit+Sans:wght@400..700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/login.css">
+</head>
+<body>
+  <main>
+    <h1>Inkling Duet</h1>
+    <p>Sign in with the viewer login set by <code>install.sh --set-password</code>.</p>
+    <form id="login">
+      <label>Username<input id="username" name="username" autocomplete="username" required></label>
+      <label>Password<input id="password" name="password" type="password" autocomplete="current-password" required></label>
+      <button type="submit">Open the desktop</button>
+      <p id="error" role="alert"></p>
+    </form>
+  </main>
+  <script type="module" src="/static/login.js"></script>
+</body>
+</html>

@@ -14,7 +14,7 @@ echo "Backed up to $backup"
 cd "$REPO/app"
 sudo install -m 644 config.py server.py hermes_constants.py teaching.py desktop_viewer_auth.py lease.py rfb_filter.py "$DEST/"
 sudo install -m 755 duet_agent.py "$DEST/"
-sudo install -m 644 static/index.html static/style.css static/viewer.js static/login.html static/login.css static/login.js "$DEST/static/"
+sudo install -m 644 static/index.html static/style.css static/viewer.js static/duet-ui.js static/login.html static/login.css static/login.js "$DEST/static/"
 sudo install -d /etc/systemd/system/agent-hub-desktop-viewer.service.d
 printf '[Service]\nEnvironmentFile=%s\n' "$ENV" | sudo tee /etc/systemd/system/agent-hub-desktop-viewer.service.d/inkling-duet.conf >/dev/null
 
@@ -39,8 +39,25 @@ KillMode=control-group
 [Install]
 WantedBy=default.target
 UNIT
+install -Dm 755 "$REPO/bridges/duet-code-bridge.py" "$HOME/.local/bin/duet-code-bridge"
+cat > "$HOME/.config/systemd/user/duet-code-bridge.service" <<UNIT
+[Unit]
+Description=Remote coding sessions for Inkling Duet
+After=network-online.target
+
+[Service]
+Environment=PATH=$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=CODE_ROOTS=$HOME/Projects
+ExecStart=/usr/bin/python3 $HOME/.local/bin/duet-code-bridge
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
+UNIT
 systemctl --user daemon-reload
-systemctl --user enable --now duet-freebuff-bridge
+systemctl --user enable --now duet-freebuff-bridge duet-code-bridge
+systemctl --user restart duet-freebuff-bridge duet-code-bridge
 systemctl --user restart duet-agy-bridge 2>/dev/null || true
 
 sudo systemctl daemon-reload

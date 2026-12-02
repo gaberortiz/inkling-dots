@@ -15,6 +15,19 @@ doing it once on screen.
                                                └─ agy       Gemini / Claude through Antigravity CLI (bridges/duet-agy-bridge.py)
 ```
 
+## What you can do
+
+- **Chat with suggestions.** Tap-to-send chips under the chat follow what is happening: *Take over* when Duet needs you,
+  *Done, hand back* while you hold control, *Stop* while it works, and two or three replies the brain suggests after it answers.
+- **Background tasks.** Switch on **Background** (or use the Tasks tab) and Duet queues the job. Tasks run on the desktop
+  one after another and move through *Queued → Working → Needs input / Ready for review / Failed*. Open one to see every step,
+  answer it, try again, or check it off. The chat waits its turn while a task holds the desktop.
+- **Remote coding sessions.** The **Code** tab starts Claude Code, Codex, Freebuff, opencode or Gemini CLI in a project folder on
+  the host and shows its terminal live. Type to it, press keys (Enter, Esc, Ctrl-C, arrows, Shift-Tab), and answer its prompts with
+  chips (numbered menus and y/n questions are detected). Sessions keep running when you close the page. Turn it on with
+  `./install.sh --code`; only folders under `CODE_ROOTS` and the CLIs in `CODE_AGENTS` are allowed.
+- Deep links: `/#tasks`, `/#code`.
+
 ## Install
 
 ### Windows 10 or 11 (Tiny11 works too)
@@ -81,6 +94,9 @@ The VM's SSH keys are generated per install; none are stored in this repository.
   input from viewers who do not hold control is dropped at the RFB layer (`app/rfb_filter.py`, `app/lease.py`).
 - Every POST needs a per-session CSRF token; origins and hosts are allow-listed.
 - The desktop's display is reachable only through `docker exec` or the pinned-key SSH relay.
+- Coding sessions run agent CLIs as your user. They are off unless `DUET_CODE_URL` is set, only start inside
+  `CODE_ROOTS`, only run the commands in `CODE_AGENTS`, and only accept a fixed list of keys. Anyone who can sign in
+  to the viewer can use them, so keep the viewer on localhost or behind a password or Tailscale.
 - Inside the container Chrome runs with `--no-sandbox` because the container is the sandbox;
   use the `kvm` backend if you want Chrome's own sandbox too.
 
@@ -88,7 +104,7 @@ The VM's SSH keys are generated per install; none are stored in this repository.
 
 ```
 app/                  viewer server, agent loop, lease, teaching, UI (static/)
-bridges/              Freebuff and Antigravity bridges (plain-text turn in, JSON tool calls out)
+bridges/              Freebuff and Antigravity brain bridges, and the coding-session bridge (tmux)
 desktop/              guest-setup.sh, docker/, kvm/create-vm.sh
 inference/            llama.cpp preset for the local Inkling brain
 windows/              install.cmd + install.ps1 (WSL2)

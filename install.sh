@@ -5,6 +5,7 @@
 #   ./install.sh --backend kvm       the desktop as a KVM VM instead of a container
 #   ./install.sh --brains freebuff,local,agy
 #   ./install.sh --bind 0.0.0.0      listen beyond localhost (asks for a viewer password)
+#   ./install.sh --code              also run remote coding sessions (Claude Code, Codex…) from the web UI
 #   ./install.sh --set-password      (re)set the viewer password
 #   ./install.sh --doctor            check an existing install
 #   ./install.sh --uninstall         stop and remove the services (keeps your data)
@@ -14,7 +15,7 @@ CONF_DIR=$HOME/.config/inkling-duet
 ENV_FILE=$CONF_DIR/duet.env
 STATE=$HOME/.local/share/inkling-duet
 VENV=$REPO/.venv
-BACKEND='' BRAINS='' BIND='' ACTION=install
+BACKEND='' BRAINS='' BIND='' CODE='' ACTION=install
 
 say()  { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m!!\033[0m %s\n' "$*" >&2; }
@@ -26,6 +27,7 @@ while [ $# -gt 0 ]; do
     --backend) BACKEND=$2; shift 2 ;;
     --brains) BRAINS=$2; shift 2 ;;
     --bind) BIND=$2; shift 2 ;;
+    --code) CODE=1; shift ;;
     --set-password) ACTION=password; shift ;;
     --doctor) ACTION=doctor; shift ;;
     --uninstall) ACTION=uninstall; shift ;;
@@ -78,6 +80,9 @@ doctor() {
     check "freebuff signed in" "test -s $HOME/.config/manicode/credentials.json" "run: freebuff login" ;; esac
   case ,${DUET_BRAINS:-}, in *,local,*)
     check "local model at ${DUET_LLM_URL:-http://127.0.0.1:8084}" "curl -fsS ${DUET_LLM_URL%/chat/completions}/models" "start llama-server (inference/README.md)" ;; esac
+  if [ -n "${DUET_CODE_URL:-}" ]; then
+    check "coding-session bridge" "curl -fsS ${DUET_CODE_URL%/}/health" "sudo systemctl restart duet-code-bridge"
+  fi
   case ,${DUET_BRAINS:-}, in *,agy,*)
     check "antigravity bridge" "curl -fsS http://127.0.0.1:8816/health" "sudo systemctl restart duet-agy-bridge" ;; esac
   return $ok
@@ -108,7 +113,7 @@ UNIT
 }
 
 uninstall() {
-  for u in inkling-duet duet-freebuff-bridge duet-agy-bridge; do
+  for u in inkling-duet duet-freebuff-bridge duet-agy-bridge duet-code-bridge; do
     sudo systemctl disable --now "$u" 2>/dev/null || true
     sudo rm -f "/etc/systemd/system/$u.service"
   done
@@ -180,12 +185,20 @@ install() {
     command -v agy >/dev/null || warn "agy (Antigravity CLI) is not on PATH; the agy brain will error until it is installed and signed in."
     write_unit duet-agy-bridge "Antigravity CLI brain bridge for Inkling Duet" "$VENV/bin/python $REPO/bridges/duet-agy-bridge.py"
     ;; esac
+  [ -n "$CODE" ] || CODE=$( [ -n "$(env_get DUET_CODE_URL)" ] && echo 1 )
+  if [ -n "$CODE" ]; then
+    env_set DUET_CODE_URL http://127.0.0.1:8829
+    grep -q '^CODE_ROOTS=' "$ENV_FILE" || env_set CODE_ROOTS "$HOME/Projects"
+    mkdir -p "$HOME/Projects"
+    write_unit duet-code-bridge "Remote coding sessions for Inkling Duet" "$VENV/bin/python $REPO/bridges/duet-code-bridge.py"
+    warn "Coding sessions are on: anyone who can sign in to the viewer can run agent CLIs in $(env_get CODE_ROOTS)."
+  fi
   if [ "$BIND" != 127.0.0.1 ] && [ "$BIND" != localhost ] && [ ! -f "$STATE/viewer-auth.json" ]; then
     set_password
   fi
   write_unit inkling-duet "Inkling Duet viewer and agent" "$VENV/bin/python $REPO/app/server.py"
   sudo systemctl daemon-reload
-  for u in inkling-duet duet-freebuff-bridge duet-agy-bridge; do
+  for u in inkling-duet duet-freebuff-bridge duet-agy-bridge duet-code-bridge; do
     [ -f "/etc/systemd/system/$u.service" ] && sudo systemctl enable --now "$u" && sudo systemctl restart "$u"
   done
 

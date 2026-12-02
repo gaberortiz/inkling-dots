@@ -54,21 +54,58 @@
   </div>
 
   <main class="workspace">
-    <section class="stage" aria-label="Agent desktop">
+    <section class="stage" aria-label="Workspace">
       <div class="stage-head">
-        <span class="stage-title">Desktop</span>
-        <span class="stage-meta mono">1280 × 800</span>
+        <div class="tabs" role="tablist" aria-label="Workspace view">
+          <button class="tab" role="tab" id="tab-desktop" aria-selected="true" aria-controls="screen-wrap">Desktop</button>
+          <button class="tab" role="tab" id="tab-code" aria-selected="false" aria-controls="code-view">Code</button>
+        </div>
+        <span class="stage-meta mono" id="stage-meta">1280 × 800</span>
         <p id="hint" class="stage-hint">Take over to use the mouse and keyboard.</p>
       </div>
-      <div id="screen"></div>
+      <div id="screen-wrap" class="view" role="tabpanel" aria-labelledby="tab-desktop"><div id="screen"></div></div>
+      <div id="code-view" class="view code" role="tabpanel" aria-labelledby="tab-code" hidden>
+        <div class="code-side">
+          <form id="code-new" class="code-new">
+            <div class="field"><label for="code-agent">Agent</label><div class="select"><select id="code-agent"></select></div></div>
+            <div class="field"><label for="code-dir">Project</label><div class="select"><select id="code-dir"></select></div></div>
+            <div class="field"><label for="code-prompt">First message</label><textarea id="code-prompt" rows="3" placeholder="Fix the failing test in tests/test_api.py"></textarea></div>
+            <button class="btn primary" id="code-start" type="submit">Start session</button>
+          </form>
+          <div class="code-list-head">Sessions</div>
+          <ul id="code-list" class="code-list"></ul>
+        </div>
+        <div class="code-main">
+          <div class="code-bar">
+            <span id="code-title" class="mono">No session open</span>
+            <button id="code-kill" class="btn danger small" disabled>End session</button>
+          </div>
+          <pre id="code-term" class="term" tabindex="0" aria-label="Agent terminal" aria-live="off"></pre>
+          <div id="code-chips" class="chips" aria-label="Quick replies"></div>
+          <div class="keys" aria-label="Keys">
+            <button class="key" data-key="enter">Enter</button><button class="key" data-key="esc">Esc</button>
+            <button class="key" data-key="ctrl-c">Ctrl-C</button><button class="key" data-key="up" aria-label="Up">↑</button>
+            <button class="key" data-key="down" aria-label="Down">↓</button><button class="key" data-key="tab">Tab</button>
+            <button class="key" data-key="shift-tab">Shift-Tab</button>
+          </div>
+          <form id="code-form" class="composer">
+            <label class="visually-hidden" for="code-input">Message the coding agent</label>
+            <textarea id="code-input" rows="2" placeholder="Type to the agent (Enter sends, Shift-Enter for a new line)" disabled></textarea>
+            <button id="code-send" type="submit" class="btn primary send" aria-label="Send to agent" disabled>
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h11"/><path d="M10.5 5.5 15 10l-4.5 4.5"/></svg>
+            </button>
+          </form>
+        </div>
+      </div>
     </section>
 
-    <aside id="duet-panel" class="chat" aria-label="Duet chat">
+    <aside id="duet-panel" class="chat" aria-label="Duet">
       <div class="chat-head">
-        <div class="chat-title">
-          <h1>Duet</h1>
-          <span id="duet-status" class="duet-badge">Idle</span>
+        <div class="tabs" role="tablist" aria-label="Duet view">
+          <button class="tab" role="tab" id="tab-chat" aria-selected="true" aria-controls="chat-pane">Chat</button>
+          <button class="tab" role="tab" id="tab-tasks" aria-selected="false" aria-controls="tasks-pane">Tasks <span id="task-count" class="count-badge" hidden></span></button>
         </div>
+        <span id="duet-status" class="duet-badge">idle</span>
         <div class="chat-tools">
           <button id="duet-stop" class="btn danger small" disabled>Stop</button>
           <button id="duet-clear" class="btn ghost small">New chat</button>
@@ -82,16 +119,51 @@
           </select>
         </div>
       </div>
-      <div id="duet-feed" class="feed" aria-live="polite">
-        <div class="duet-empty">Tell Duet what to do in the desktop. Take over at any point to sign in or pass a code, then hand back.</div>
+
+      <div id="chat-pane" class="pane" role="tabpanel" aria-labelledby="tab-chat">
+        <div id="desk-note" class="desk-note" hidden></div>
+        <div id="duet-feed" class="feed" aria-live="polite">
+          <div class="duet-empty">Tell Duet what to do in the desktop. Take over at any point to sign in or pass a code, then hand back.</div>
+        </div>
+        <div id="duet-chips" class="chips" aria-label="Suggestions"></div>
+        <form id="duet-form" class="composer">
+          <label class="visually-hidden" for="duet-input">Message Duet</label>
+          <textarea id="duet-input" rows="2" placeholder="Book the 9:40 train, fill in the form, compare these three pages…"></textarea>
+          <div class="composer-actions">
+            <button id="duet-bg" type="button" class="btn small" aria-pressed="false" title="Run this as a background task instead of in the chat">Background</button>
+            <button id="duet-send" type="submit" class="btn primary send" aria-label="Send message">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h11"/><path d="M10.5 5.5 15 10l-4.5 4.5"/></svg>
+            </button>
+          </div>
+        </form>
       </div>
-      <form id="duet-form" class="composer">
-        <label class="visually-hidden" for="duet-input">Message Duet</label>
-        <textarea id="duet-input" rows="2" placeholder="Book the 9:40 train, fill in the form, compare these three pages…"></textarea>
-        <button id="duet-send" type="submit" class="btn primary send" aria-label="Send message">
-          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h11"/><path d="M10.5 5.5 15 10l-4.5 4.5"/></svg>
-        </button>
-      </form>
+
+      <div id="tasks-pane" class="pane" role="tabpanel" aria-labelledby="tab-tasks" hidden>
+        <div id="task-list-wrap" class="task-list-wrap">
+          <form id="task-new" class="task-new">
+            <label class="visually-hidden" for="task-input">New background task</label>
+            <input id="task-input" placeholder="New task: check my inbox for invoices and total them">
+            <button class="btn primary small" type="submit">Queue</button>
+          </form>
+          <ul id="task-list" class="task-list"></ul>
+          <div id="task-empty" class="duet-empty">Background tasks run on the desktop one after another while you do other things. Queue one here, or switch on Background in the chat.</div>
+        </div>
+        <div id="task-detail" class="task-detail" hidden>
+          <div class="task-head">
+            <button id="task-back" class="btn ghost icon" aria-label="Back to tasks"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M12.5 4.5 7 10l5.5 5.5"/></svg></button>
+            <div class="task-title"><strong id="task-title"></strong><span id="task-status" class="status-tag"></span></div>
+          </div>
+          <div id="task-feed" class="feed"></div>
+          <div id="task-chips" class="chips"></div>
+          <form id="task-reply" class="composer">
+            <label class="visually-hidden" for="task-reply-input">Reply to this task</label>
+            <textarea id="task-reply-input" rows="2" placeholder="Answer the task or tell it what to change"></textarea>
+            <button type="submit" class="btn primary send" aria-label="Send reply to task">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h11"/><path d="M10.5 5.5 15 10l-4.5 4.5"/></svg>
+            </button>
+          </form>
+        </div>
+      </div>
     </aside>
   </main>
 
@@ -136,5 +208,6 @@
   </div>
 
   <script type="module" src="/static/viewer.js"></script>
+  <script type="module" src="/static/duet-ui.js"></script>
 </body>
 </html>

@@ -56,6 +56,8 @@ LOCAL_MODEL = _env('DUET_MODEL', 'Inkling-2-Mini-Uncensored')
 AGY_URL = _env('DUET_AGY_URL', 'http://127.0.0.1:8816/turn')
 FREEBUFF_URL = _env('DUET_FREEBUFF_URL', 'http://127.0.0.1:8827/turn')
 BRAINS = _list('DUET_BRAINS', 'local,freebuff,agy')
+# Remote coding sessions (bridges/duet-code-bridge.py). Empty turns the Code tab off.
+CODE_URL = _env('DUET_CODE_URL', '')
 DEFAULT_BRAIN = _env('DUET_DEFAULT_BRAIN', '')
 
 PYTHON = _env('DUET_PYTHON', str(Path(os.sys.executable)))

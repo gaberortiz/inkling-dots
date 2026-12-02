@@ -3,6 +3,7 @@ import asyncio
 import email.header
 import hmac
 import json
+import re
 from pathlib import Path
 import secrets
 import shlex
@@ -384,24 +385,51 @@ async def on_cleanup(app):
             DUET_PROC.kill()
 
 
-async def duet_state(request):
-    await ensure_duet_agent()
-    conn = aiohttp.UnixConnector(path=DUET_SOCK)
-    async with aiohttp.ClientSession(connector=conn) as sess:
-        async with sess.get('http://localhost/state', timeout=aiohttp.ClientTimeout(total=10)) as resp:
-            return web.Response(body=await resp.read(), status=resp.status, content_type='application/json')
+DUET_GET = re.compile(r'state|tasks/t[0-9a-f]{8}')
+DUET_POST = re.compile(r'send|stop|clear|tasks|tasks/t[0-9a-f]{8}/(reply|retry|stop|resolve|delete)')
+CODE_GET = re.compile(r'meta|sessions|sessions/[0-9a-f]{8}')
+CODE_POST = re.compile(r'sessions|sessions/[0-9a-f]{8}/(input|key|kill)')
 
 
-async def duet_action(request):
-    action = request.match_info['action']
-    if action not in {'send', 'stop', 'clear'}:
+async def _relay(resp):
+    return web.Response(body=await resp.read(), status=resp.status,
+                        content_type=resp.content_type or 'application/json')
+
+
+async def duet_proxy(request):
+    tail = request.match_info['tail']
+    allowed = DUET_GET if request.method == 'GET' else DUET_POST
+    if not allowed.fullmatch(tail):
         raise web.HTTPNotFound()
     await ensure_duet_agent()
-    body = await request.read()
     conn = aiohttp.UnixConnector(path=DUET_SOCK)
     async with aiohttp.ClientSession(connector=conn) as sess:
-        async with sess.post(f'http://localhost/{action}', data=body, headers={'Content-Type': 'application/json'}, timeout=aiohttp.ClientTimeout(total=15)) as resp:
-            return web.Response(body=await resp.read(), status=resp.status, content_type='application/json')
+        if request.method == 'GET':
+            async with sess.get(f'http://localhost/{tail}', timeout=aiohttp.ClientTimeout(total=10)) as resp:
+                return await _relay(resp)
+        async with sess.post(f'http://localhost/{tail}', data=await request.read(), headers={'Content-Type': 'application/json'},
+                             timeout=aiohttp.ClientTimeout(total=15)) as resp:
+            return await _relay(resp)
+
+
+async def code_proxy(request):
+    if not config.CODE_URL:
+        return web.json_response({'enabled': False, 'error': 'Coding sessions are off (set DUET_CODE_URL).'}, status=404)
+    tail = request.match_info['tail']
+    allowed = CODE_GET if request.method == 'GET' else CODE_POST
+    if not allowed.fullmatch(tail):
+        raise web.HTTPNotFound()
+    url = config.CODE_URL.rstrip('/') + '/' + tail
+    try:
+        async with aiohttp.ClientSession() as sess:
+            if request.method == 'GET':
+                async with sess.get(url, params=request.query, timeout=aiohttp.ClientTimeout(total=10)) as resp:
+                    return await _relay(resp)
+            async with sess.post(url, data=await request.read(), headers={'Content-Type': 'application/json'},
+                                 timeout=aiohttp.ClientTimeout(total=15)) as resp:
+                return await _relay(resp)
+    except aiohttp.ClientConnectionError:
+        return web.json_response({'error': 'The coding-session bridge is not running.'}, status=502)
 
 
 async def health(request):
@@ -422,8 +450,8 @@ app.router.add_post('/api/teaching/cancel', teaching_cancel)
 app.router.add_get('/api/teaching/status', teaching_status)
 app.on_startup.append(on_startup)
 app.on_cleanup.append(on_cleanup)
-app.router.add_get('/api/duet/state', duet_state)
-app.router.add_post('/api/duet/{action}', duet_action)
+app.router.add_route('*', '/api/duet/{tail:.+}', duet_proxy)
+app.router.add_route('*', '/api/code/{tail:.+}', code_proxy)
 app.router.add_get('/ws', display)
 app.router.add_static('/static/', ROOT / 'static')
 if __name__ == '__main__':

@@ -27,7 +27,7 @@ jobs:
       - name: package
         id: pkg
         run: |
-          name="inkling-duet-${GITHUB_REF_NAME}-x86_64-linux"
+          name="inkling-dots-${GITHUB_REF_NAME}-x86_64-linux"
           bins="inkling-duet duet-agy-bridge duet-claude-bridge duet-jcode-bridge duet-freebuff-bridge duet-code-bridge fetch-novnc"
           mkdir -p "dist/target/release"
           for b in $bins; do install -m 755 "target/release/$b" "dist/target/release/$b"; done
@@ -39,7 +39,7 @@ jobs:
         # windows/install.ps1 copies this folder into WSL and install.sh uses the prebuilt
         # Linux binaries in target/release, so the bundle is the source tree plus those binaries.
         run: |
-          win="inkling-duet-${GITHUB_REF_NAME}-windows-wsl"
+          win="inkling-dots-${GITHUB_REF_NAME}-windows-wsl"
           mkdir -p "wsl/$win"
           git archive HEAD | tar -x -C "wsl/$win"
           cp -r dist/target "wsl/$win/"

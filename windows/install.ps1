@@ -82,8 +82,10 @@ if ($distros -notcontains $Distro) {
   New-Item -ItemType Directory -Force -Path $InstallRoot | Out-Null
   $tar = Join-Path $InstallRoot 'ubuntu-noble.rootfs.tar.gz'
   Invoke-WebRequest -Uri $RootfsUrl -OutFile $tar -UseBasicParsing
-  $sums = (Invoke-WebRequest -Uri $SumsUrl -UseBasicParsing).Content
-  $want = ($sums -split "`n" | Where-Object { $_ -match 'ubuntu-noble-wsl-amd64-wsl\.rootfs\.tar\.gz$' } | Select-Object -First 1).Split(' ')[0]
+  $resp = Invoke-WebRequest -Uri $SumsUrl -UseBasicParsing
+  $sums = if ($resp.Content -is [byte[]]) { [System.Text.Encoding]::UTF8.GetString($resp.Content) } else { [string]$resp.Content }
+  $line = ($sums -split "`r?`n" | Where-Object { $_ -match 'ubuntu-noble-wsl-amd64-wsl\.rootfs\.tar\.gz$' } | Select-Object -First 1)
+  $want = if ($line) { ($line -split '\s+')[0] } else { $null }
   $have = (Get-FileHash $tar -Algorithm SHA256).Hash.ToLower()
   if (-not $want -or $want.ToLower() -ne $have) { Die "Ubuntu image checksum mismatch ($have)" }
   Say "Importing it as WSL distro '$Distro'"
@@ -106,7 +108,7 @@ Start-Sleep -Seconds 3
 # 4. Copy this folder in (the Linux side runs from its own disk, not /mnt/c) and install.
 Say 'Copying Inkling Duet into WSL'
 $src = (Native { & wsl.exe -d $Distro -u duet -- wslpath -a "$Repo" }).Trim()
-Invoke-Wsl duet "rm -rf ~/inkling-duet.new && cp -r '$src' ~/inkling-duet.new && rm -rf ~/inkling-duet/.venv ~/inkling-duet.new/target && mkdir -p ~/inkling-duet && cp -rT ~/inkling-duet.new ~/inkling-duet && rm -rf ~/inkling-duet.new && chmod +x ~/inkling-duet/install.sh"
+Invoke-Wsl duet "rm -rf ~/inkling-duet.new && cp -r '$src' ~/inkling-duet.new && rm -rf ~/inkling-duet/.venv ~/inkling-duet.new/target/debug && mkdir -p ~/inkling-duet && cp -rT ~/inkling-duet.new ~/inkling-duet && rm -rf ~/inkling-duet.new && chmod +x ~/inkling-duet/install.sh"
 Say 'Running install.sh inside WSL (this takes a while the first time)'
 Native { & wsl.exe -d $Distro -u duet -- bash -lc "cd ~/inkling-duet && ./install.sh --backend $Backend --brains $Brains" }
 if ($LASTEXITCODE -ne 0) { Die 'install.sh failed; rerun this script after fixing the error above.' }

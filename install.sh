@@ -210,7 +210,7 @@ do_install() {
       || warn "jcode is not on PATH; the jcode brain will error until it is installed."
     write_unit duet-jcode-bridge "J-Code lightweight harness bridge for Inkling Duet" "$BIN_DIR/duet-jcode-bridge"
     ;; esac
-  [ -n "$CODE" ] || CODE=$( [ -n "$(env_get DUET_CODE_URL)" ] && echo 1 )
+  [ -n "$CODE" ] || CODE=$( [ -n "$(env_get DUET_CODE_URL)" ] && echo 1 || true )
   if [ -n "$CODE" ]; then
     env_set DUET_CODE_URL http://127.0.0.1:8829
     grep -q '^CODE_ROOTS=' "$ENV_FILE" || env_set CODE_ROOTS "$HOME/Projects"

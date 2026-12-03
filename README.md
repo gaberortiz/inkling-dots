@@ -6,13 +6,13 @@ in, pass a code, fix something), hand back, and it carries on. You can also teac
 doing it once on screen.
 
 ```
- browser ── http://localhost:8815 ──► server.py ── noVNC stream ──► desktop (Docker container or KVM VM)
-                                         │                              Xfce · Chrome · cua-driver
-                                         └─► duet_agent.py ── MCP ──────┘
-                                               │  turn loop, takeover lease, checkpoints
-                                               ├─ local     llama.cpp (Inkling-2-Mini, vision + tools)
-                                               ├─ freebuff  DeepSeek V4.1 Flash through Freebuff  (bridges/duet-freebuff-bridge.py)
-                                               └─ agy       Gemini / Claude through Antigravity CLI (bridges/duet-agy-bridge.py)
+ browser ── http://localhost:8815 ──► inkling-duet ── noVNC stream ──► desktop (Docker container or KVM VM)
+                                          │                                  Xfce · Chrome · cua-driver
+                                          └─► DuetAgent ── MCP ─────────────┘
+                                                │  turn loop, takeover lease, checkpoints
+                                                ├─ local     llama.cpp (Inkling-2-Mini, vision + tools)
+                                                ├─ freebuff  DeepSeek V4.1 Flash through Freebuff  (duet-freebuff-bridge)
+                                                └─ agy       Gemini / Claude through Antigravity CLI (duet-agy-bridge)
 ```
 
 ## What you can do
@@ -91,7 +91,7 @@ The VM's SSH keys are generated per install; none are stored in this repository.
 ## Security model
 
 - The viewer has a server-enforced lease: while you hold control the agent cannot act, and
-  input from viewers who do not hold control is dropped at the RFB layer (`app/rfb_filter.py`, `app/lease.py`).
+  input from viewers who do not hold control is dropped at the RFB layer (`src/rfb_filter.rs`, `src/lease.rs`).
 - Every POST needs a per-session CSRF token; origins and hosts are allow-listed.
 - The desktop's display is reachable only through `docker exec` or the pinned-key SSH relay.
 - Coding sessions run agent CLIs as your user. They are off unless `DUET_CODE_URL` is set, only start inside
@@ -103,8 +103,8 @@ The VM's SSH keys are generated per install; none are stored in this repository.
 ## Layout
 
 ```
-app/                  viewer server, agent loop, lease, teaching, UI (static/)
-bridges/              Freebuff and Antigravity brain bridges, and the coding-session bridge (tmux)
+src/                  Rust viewer server, agent loop, lease, teaching, and bridge binaries (`src/bin/`)
+app/                  web UI (`static/`) and noVNC integrity manifest
 desktop/              guest-setup.sh, docker/, kvm/create-vm.sh
 inference/            llama.cpp preset for the local Inkling brain
 windows/              install.cmd + install.ps1 (WSL2)

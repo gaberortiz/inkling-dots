@@ -8,21 +8,23 @@ DEST=/opt/agent-hub/vm-viewer
 ENV=/etc/inkling-duet.env
 [ -f "$ENV" ] || { echo "Create $ENV first (see deploy/lamakina/inkling-duet.env.example)" >&2; exit 1; }
 
+export PATH="$HOME/.cargo/bin:$PATH"
+cargo build --release --manifest-path "$REPO/Cargo.toml"
+
 backup=$DEST.bak-$(date +%Y%m%d-%H%M%S)
 sudo cp -a "$DEST" "$backup"
 echo "Backed up to $backup"
+sudo install -m 755 "$REPO/target/release/inkling-duet" "$DEST/inkling-duet"
 cd "$REPO/app"
-sudo install -m 644 config.py server.py hermes_constants.py teaching.py desktop_viewer_auth.py lease.py rfb_filter.py "$DEST/"
-sudo install -m 755 duet_agent.py "$DEST/"
 sudo install -m 644 static/index.html static/style.css static/viewer.js static/duet-ui.js static/login.html static/login.css static/login.js "$DEST/static/"
 sudo install -d /etc/systemd/system/agent-hub-desktop-viewer.service.d
-printf '[Service]\nEnvironmentFile=%s\n' "$ENV" | sudo tee /etc/systemd/system/agent-hub-desktop-viewer.service.d/inkling-duet.conf >/dev/null
+printf '[Service]\nEnvironmentFile=%s\nExecStart=\nExecStart=%s/inkling-duet\n' "$ENV" "$DEST" | sudo tee /etc/systemd/system/agent-hub-desktop-viewer.service.d/inkling-duet.conf >/dev/null
 
 # Freebuff bridge as your user (it reads your Freebuff sign-in from ~/.config/manicode).
 command -v tmux >/dev/null || sudo apt-get install -y tmux
 [ -x "$HOME/.local/bin/freebuff" ] || command -v freebuff >/dev/null || npm install -g --prefix "$HOME/.local" freebuff
-install -Dm 755 "$REPO/bridges/duet-freebuff-bridge.py" "$HOME/.local/bin/duet-freebuff-bridge"
-install -Dm 755 "$REPO/bridges/duet-agy-bridge.py" "$HOME/.local/bin/duet-agy-bridge"
+install -Dm 755 "$REPO/target/release/duet-freebuff-bridge" "$HOME/.local/bin/duet-freebuff-bridge"
+install -Dm 755 "$REPO/target/release/duet-agy-bridge" "$HOME/.local/bin/duet-agy-bridge"
 mkdir -p "$HOME/.config/systemd/user"
 cat > "$HOME/.config/systemd/user/duet-freebuff-bridge.service" <<UNIT
 [Unit]
@@ -31,7 +33,7 @@ After=network-online.target
 
 [Service]
 Environment=PATH=$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin
-ExecStart=/usr/bin/python3 $HOME/.local/bin/duet-freebuff-bridge
+ExecStart=$HOME/.local/bin/duet-freebuff-bridge
 Restart=on-failure
 RestartSec=3
 KillMode=control-group
@@ -39,7 +41,37 @@ KillMode=control-group
 [Install]
 WantedBy=default.target
 UNIT
-install -Dm 755 "$REPO/bridges/duet-code-bridge.py" "$HOME/.local/bin/duet-code-bridge"
+install -Dm 755 "$REPO/target/release/duet-code-bridge" "$HOME/.local/bin/duet-code-bridge"
+install -Dm 755 "$REPO/target/release/duet-claude-bridge" "$HOME/.local/bin/duet-claude-bridge"
+install -Dm 755 "$REPO/target/release/duet-jcode-bridge" "$HOME/.local/bin/duet-jcode-bridge"
+cat > "$HOME/.config/systemd/user/duet-claude-bridge.service" <<UNIT
+[Unit]
+Description=Claude Plan CLI bridge for Inkling Duet
+After=network-online.target
+
+[Service]
+Environment=PATH=$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=$HOME/.local/bin/duet-claude-bridge
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
+UNIT
+cat > "$HOME/.config/systemd/user/duet-jcode-bridge.service" <<UNIT
+[Unit]
+Description=J-Code lightweight harness bridge for Inkling Duet
+After=network-online.target
+
+[Service]
+Environment=PATH=$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=$HOME/.local/bin/duet-jcode-bridge
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
+UNIT
 cat > "$HOME/.config/systemd/user/duet-code-bridge.service" <<UNIT
 [Unit]
 Description=Remote coding sessions for Inkling Duet
@@ -48,7 +80,7 @@ After=network-online.target
 [Service]
 Environment=PATH=$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin
 Environment=CODE_ROOTS=$HOME/Projects
-ExecStart=/usr/bin/python3 $HOME/.local/bin/duet-code-bridge
+ExecStart=$HOME/.local/bin/duet-code-bridge
 Restart=on-failure
 RestartSec=3
 
@@ -56,8 +88,8 @@ RestartSec=3
 WantedBy=default.target
 UNIT
 systemctl --user daemon-reload
-systemctl --user enable --now duet-freebuff-bridge duet-code-bridge
-systemctl --user restart duet-freebuff-bridge duet-code-bridge
+systemctl --user enable --now duet-freebuff-bridge duet-code-bridge duet-claude-bridge duet-jcode-bridge
+systemctl --user restart duet-freebuff-bridge duet-code-bridge duet-claude-bridge duet-jcode-bridge
 systemctl --user restart duet-agy-bridge 2>/dev/null || true
 
 sudo systemctl daemon-reload

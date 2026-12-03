@@ -281,3 +281,65 @@ select:disabled { opacity: .55; cursor: default; }
   .term { min-height: 260px; }
 }
 @media (pointer: coarse) { .chip, .key, .tab { min-height: 44px; } }
+
+/* Vault */
+.vault-wrap { display: flex; flex-direction: column; gap: 0.75rem; padding: 0.75rem; overflow-y: auto; flex: 1; }
+.vault-form { display: flex; flex-direction: column; gap: 0.5rem; padding: 0.65rem; border: 1px solid var(--border, #2a2f3a); border-radius: 8px; background: var(--surface-2, rgba(255,255,255,0.03)); }
+.vault-fields { display: flex; flex-direction: column; gap: 0.45rem; }
+.vault-row { display: flex; gap: 0.45rem; }
+.vault-row > * { flex: 1; min-width: 0; }
+.vault-form input, .vault-form select, .vault-form textarea { width: 100%; box-sizing: border-box; padding: 0.4rem 0.55rem; border-radius: 6px; border: 1px solid var(--border, #2a2f3a); background: var(--bg, #11141a); color: inherit; font: inherit; font-size: 0.85rem; }
+.vault-secret-toggle { display: flex; align-items: center; gap: 0.4rem; font-size: 0.8rem; opacity: 0.85; }
+.vault-secret-toggle input { width: auto; }
+.vault-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.5rem; }
+.vault-item { padding: 0.6rem 0.7rem; border: 1px solid var(--border, #2a2f3a); border-radius: 8px; display: flex; flex-direction: column; gap: 0.35rem; }
+.vault-item-head { display: flex; align-items: center; gap: 0.5rem; }
+.vault-kind-tag { font-size: 0.7rem; text-transform: uppercase; padding: 0.1rem 0.4rem; border-radius: 4px; background: rgba(120,160,255,0.15); }
+.vault-item-meta { font-size: 0.82rem; opacity: 0.8; word-break: break-word; }
+.vault-revealed { margin: 0.25rem 0; padding: 0.45rem; border-radius: 6px; background: rgba(0,0,0,0.3); font-size: 0.8rem; white-space: pre-wrap; word-break: break-all; }
+.vault-item-actions { display: flex; gap: 0.4rem; }
+
+/* Quick Connect presets */
+.conn-presets-wrap { display: flex; flex-direction: column; gap: 0.4rem; }
+.conn-section-label { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.04em; opacity: 0.7; }
+.conn-presets { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 0.4rem; }
+.conn-preset { display: flex; flex-direction: column; align-items: flex-start; gap: 0.15rem; padding: 0.45rem 0.6rem; border-radius: 8px; border: 1px solid var(--border, #2a2f3a); background: var(--surface-2, rgba(255,255,255,0.03)); color: inherit; cursor: pointer; text-align: left; font: inherit; }
+.conn-preset:hover:not(:disabled) { border-color: rgba(120,160,255,0.55); background: rgba(120,160,255,0.08); }
+.conn-preset.added { opacity: 0.6; cursor: default; }
+.conn-preset-name { font-size: 0.83rem; font-weight: 600; }
+.conn-preset-sub { font-size: 0.72rem; opacity: 0.75; }
+
+/* Claude-style Connector tiles */
+.conn-presets { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 0.55rem; }
+.conn-tile { display: flex; flex-direction: column; gap: 0.45rem; padding: 0.65rem; border-radius: 10px; border: 1px solid var(--border, #2a2f3a); background: var(--surface-2, rgba(255,255,255,0.03)); }
+.conn-tile.added { opacity: 0.72; }
+.conn-tile-top { display: flex; align-items: center; gap: 0.55rem; }
+.conn-tile-icon { width: 30px; height: 30px; flex-shrink: 0; display: grid; place-items: center; border-radius: 8px; background: rgba(255,255,255,0.06); border: 1px solid var(--border, #2a2f3a); }
+.conn-tile-icon svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.conn-tile-title { flex: 1; min-width: 0; }
+.conn-tile-name { font-size: 0.86rem; font-weight: 600; line-height: 1.2; }
+.conn-tile-desc { font-size: 0.74rem; opacity: 0.75; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.conn-tile-foot { display: flex; align-items: center; gap: 0.4rem; font-size: 0.72rem; }
+.conn-tile-tag { padding: 0.08rem 0.35rem; border-radius: 4px; background: rgba(120,160,255,0.14); text-transform: uppercase; font-size: 0.66rem; }
+.conn-tile-repo { opacity: 0.75; color: inherit; text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.conn-tile-repo:hover { opacity: 1; text-decoration: underline; }
+
+/* Setup wizard */
+.setup-grid { display: flex; flex-direction: column; gap: 0.45rem; }
+.setup-card { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; padding: 0.55rem 0.7rem; border-radius: 8px; border: 1px solid var(--border, #2a2f3a); background: var(--surface-2, rgba(255,255,255,0.03)); }
+.setup-card-name { font-size: 0.85rem; font-weight: 600; }
+.setup-card-detail { font-size: 0.74rem; opacity: 0.75; }
+.setup-card-actions { display: flex; align-items: center; gap: 0.4rem; }
+.status-tag.ok { background: rgba(70, 200, 120, 0.18); color: #7ee2a8; }
+
+/* First-run onboarding & Visual Walkthrough */
+.setup-welcome { padding: 0.7rem 0.8rem; border-radius: 10px; border: 1px solid rgba(120,160,255,0.35); background: rgba(120,160,255,0.08); display: flex; flex-direction: column; gap: 0.35rem; }
+.setup-welcome p { margin: 0; font-size: 0.8rem; opacity: 0.85; }
+.tour-overlay { position: fixed; inset: 0; z-index: 9999; background: rgba(6, 8, 12, 0.55); }
+.tour-spotlight { position: fixed; border-radius: 10px; border: 2px solid #7aa2ff; box-shadow: 0 0 0 9999px rgba(6, 8, 12, 0.62); pointer-events: none; transition: all 0.2s ease; }
+.tour-card { position: fixed; width: 320px; max-width: calc(100vw - 24px); padding: 0.85rem 0.95rem; border-radius: 12px; background: var(--surface, #171b23); border: 1px solid var(--border, #2e3440); box-shadow: 0 12px 32px rgba(0,0,0,0.5); display: flex; flex-direction: column; gap: 0.45rem; }
+.tour-step { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.05em; opacity: 0.7; }
+.tour-card h3 { margin: 0; font-size: 0.96rem; }
+.tour-card p { margin: 0; font-size: 0.82rem; line-height: 1.4; opacity: 0.88; }
+.tour-actions { display: flex; align-items: center; justify-content: space-between; margin-top: 0.25rem; }
+.tour-nav { display: flex; gap: 0.4rem; }

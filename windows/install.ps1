@@ -106,7 +106,7 @@ Start-Sleep -Seconds 3
 # 4. Copy this folder in (the Linux side runs from its own disk, not /mnt/c) and install.
 Say 'Copying Inkling Duet into WSL'
 $src = (Native { & wsl.exe -d $Distro -u duet -- wslpath -a "$Repo" }).Trim()
-Invoke-Wsl duet "rm -rf ~/inkling-duet.new && cp -r '$src' ~/inkling-duet.new && rm -rf ~/inkling-duet/.venv && mkdir -p ~/inkling-duet && cp -rT ~/inkling-duet.new ~/inkling-duet && rm -rf ~/inkling-duet.new && chmod +x ~/inkling-duet/install.sh"
+Invoke-Wsl duet "rm -rf ~/inkling-duet.new && cp -r '$src' ~/inkling-duet.new && rm -rf ~/inkling-duet/.venv ~/inkling-duet.new/target && mkdir -p ~/inkling-duet && cp -rT ~/inkling-duet.new ~/inkling-duet && rm -rf ~/inkling-duet.new && chmod +x ~/inkling-duet/install.sh"
 Say 'Running install.sh inside WSL (this takes a while the first time)'
 Native { & wsl.exe -d $Distro -u duet -- bash -lc "cd ~/inkling-duet && ./install.sh --backend $Backend --brains $Brains" }
 if ($LASTEXITCODE -ne 0) { Die 'install.sh failed; rerun this script after fixing the error above.' }

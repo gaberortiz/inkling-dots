@@ -29,6 +29,7 @@
       <button id="force" class="btn danger" hidden>Force hand back</button>
       <span class="sep" aria-hidden="true"></span>
       <button id="teach-btn" class="btn ghost" title="Show a task on screen to save it as a reusable skill">Teach a task</button>
+      <button id="tour-btn" class="btn ghost small" title="Interactive visual walkthrough">Walkthrough</button>
       <button id="reconnect" class="btn ghost icon" title="Reconnect the screen" aria-label="Reconnect the screen">
         <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M15.5 6.5A6.5 6.5 0 1 0 16.4 12"/><path d="M16 2.5v4h-4"/></svg>
       </button>
@@ -104,6 +105,9 @@
         <div class="tabs" role="tablist" aria-label="Duet view">
           <button class="tab" role="tab" id="tab-chat" aria-selected="true" aria-controls="chat-pane">Chat</button>
           <button class="tab" role="tab" id="tab-tasks" aria-selected="false" aria-controls="tasks-pane">Tasks <span id="task-count" class="count-badge" hidden></span></button>
+          <button class="tab" role="tab" id="tab-vault" aria-selected="false" aria-controls="vault-pane">Vault</button>
+          <button class="tab" role="tab" id="tab-connections" aria-selected="false" aria-controls="connections-pane">Connections</button>
+          <button class="tab" role="tab" id="tab-setup" aria-selected="false" aria-controls="setup-pane">Setup</button>
         </div>
         <span id="duet-status" class="duet-badge">idle</span>
         <div class="chat-tools">
@@ -164,6 +168,102 @@
           </form>
         </div>
       </div>
+
+      <div id="vault-pane" class="pane" role="tabpanel" aria-labelledby="tab-vault" hidden>
+        <div class="vault-wrap">
+          <form id="vault-form" class="vault-form">
+            <div class="vault-row">
+              <select id="vault-kind" aria-label="Entry type">
+                <option value="login">Login</option>
+                <option value="card">Credit Card</option>
+                <option value="context">Context / Info</option>
+              </select>
+              <input id="vault-label" placeholder="Label (e.g. GitHub, Personal Visa, Home Address)" required>
+            </div>
+            <div id="vault-fields-login" class="vault-fields">
+              <input id="vault-site" placeholder="Site / URL (optional)">
+              <div class="vault-row">
+                <input id="vault-username" placeholder="Username / email">
+                <input id="vault-password" type="password" placeholder="Password">
+              </div>
+            </div>
+            <div id="vault-fields-card" class="vault-fields" hidden>
+              <input id="vault-cardholder" placeholder="Cardholder name">
+              <div class="vault-row">
+                <input id="vault-card-number" placeholder="Card number" autocomplete="off">
+                <input id="vault-exp" placeholder="MM/YY" style="max-width:5.5rem">
+                <input id="vault-cvv" type="password" placeholder="CVV" style="max-width:4.5rem" autocomplete="off">
+              </div>
+            </div>
+            <div id="vault-fields-context" class="vault-fields" hidden>
+              <textarea id="vault-content" rows="3" placeholder="Address, phone, preferences, instructions, or notes for Duet"></textarea>
+              <label class="vault-secret-toggle"><input id="vault-secret" type="checkbox"> Mask in UI &amp; prompt summary</label>
+            </div>
+            <button class="btn primary small" type="submit">Save to Vault</button>
+          </form>
+          <ul id="vault-list" class="vault-list"></ul>
+          <div id="vault-empty" class="duet-empty">Store logins, cards, and personal context here. Duet sees a masked index and can look up entries when needed.</div>
+        </div>
+      </div>
+      <div id="connections-pane" class="pane" role="tabpanel" aria-labelledby="tab-connections" hidden>
+        <div class="vault-wrap">
+          <div class="conn-presets-wrap">
+            <div class="conn-section-label">Quick Connect</div>
+            <div id="conn-presets" class="conn-presets"></div>
+          </div>
+          <form id="conn-form" class="vault-form">
+            <div class="vault-row">
+              <select id="conn-kind" aria-label="Connection type">
+                <option value="mcp">MCP Server</option>
+                <option value="connector">App Connector</option>
+              </select>
+              <input id="conn-name" placeholder="Name (e.g. filesystem, github, slack)" required>
+            </div>
+            <div id="conn-fields-mcp" class="vault-fields">
+              <div class="vault-row">
+                <select id="conn-transport" aria-label="MCP transport" style="max-width:7rem">
+                  <option value="stdio">stdio</option>
+                  <option value="http">http</option>
+                </select>
+                <input id="conn-command" placeholder="Command (e.g. npx -y @modelcontextprotocol/server-filesystem /tmp)">
+              </div>
+              <input id="conn-url" placeholder="MCP HTTP/SSE URL" hidden>
+            </div>
+            <div id="conn-fields-connector" class="vault-fields" hidden>
+              <div class="vault-row">
+                <input id="conn-service" placeholder="Service (github, slack, linear, notion...)">
+                <input id="conn-account" placeholder="Account / workspace">
+              </div>
+              <input id="conn-token" type="password" placeholder="API key / OAuth token">
+            </div>
+            <button class="btn primary small" type="submit">Add Connection</button>
+          </form>
+          <ul id="conn-list" class="vault-list"></ul>
+          <div id="conn-empty" class="duet-empty">Connect MCP servers or external apps (GitHub, Slack, Linear, etc.) for Duet to use.</div>
+        </div>
+      </div>
+      <div id="setup-pane" class="pane" role="tabpanel" aria-labelledby="tab-setup" hidden>
+        <div class="vault-wrap">
+          <div id="setup-welcome" class="setup-welcome">
+            <strong>Welcome to Inkling Duet</strong>
+            <p>Verify your desktop &amp; sign into a brain below, then launch the visual walkthrough.</p>
+            <div class="vault-item-actions">
+              <button id="setup-finish-btn" class="btn primary small" type="button">Finish Setup &amp; Start Walkthrough</button>
+            </div>
+          </div>
+          <div class="conn-section-label">System &amp; Brains Setup</div>
+          <div id="setup-checks" class="setup-grid"></div>
+          <div id="setup-login-out" class="vault-revealed mono" hidden></div>
+          <form id="setup-pass-form" class="vault-form">
+            <div class="conn-section-label">Viewer Password</div>
+            <div class="vault-row">
+              <input id="setup-user" placeholder="Username (default: admin)">
+              <input id="setup-pass" type="password" placeholder="New password" required>
+            </div>
+            <button class="btn primary small" type="submit">Save Viewer Password</button>
+          </form>
+        </div>
+      </div>
     </aside>
   </main>
 
@@ -203,6 +303,22 @@
       <div class="slug mono">skill · <span id="success-skill-slug"></span></div>
       <div class="dialog-actions">
         <button id="close-success-btn" class="btn primary">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="tour-overlay" class="tour-overlay" hidden>
+    <div id="tour-spotlight" class="tour-spotlight"></div>
+    <div id="tour-card" class="tour-card" role="dialog" aria-modal="true" aria-labelledby="tour-title">
+      <div class="tour-step" id="tour-step"></div>
+      <h3 id="tour-title"></h3>
+      <p id="tour-body"></p>
+      <div class="tour-actions">
+        <button id="tour-skip" class="btn ghost small" type="button">Skip</button>
+        <div class="tour-nav">
+          <button id="tour-prev" class="btn ghost small" type="button">Back</button>
+          <button id="tour-next" class="btn primary small" type="button">Next</button>
+        </div>
       </div>
     </div>
   </div>

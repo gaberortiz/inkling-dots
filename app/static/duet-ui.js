@@ -242,9 +242,319 @@ $('#task-new').onsubmit = async (e) => {
   catch (err) { toast(err.message); }
 };
 
-const chatTabs = [[$('#tab-chat'), $('#chat-pane')], [$('#tab-tasks'), $('#tasks-pane')]];
+const chatTabs = [[$('#tab-chat'), $('#chat-pane')], [$('#tab-tasks'), $('#tasks-pane')], [$('#tab-vault'), $('#vault-pane')], [$('#tab-connections'), $('#connections-pane')], [$('#tab-setup'), $('#setup-pane')]];
 $('#tab-chat').onclick = () => { setTabs(chatTabs, $('#tab-chat')); lastKey = ''; refreshChat(); };
 $('#tab-tasks').onclick = () => { setTabs(chatTabs, $('#tab-tasks')); refreshTasks(); };
+$('#tab-vault').onclick = () => { setTabs(chatTabs, $('#tab-vault')); refreshVault(); };
+$('#tab-connections').onclick = () => { setTabs(chatTabs, $('#tab-connections')); refreshConnections(); };
+$('#tab-setup').onclick = () => { setTabs(chatTabs, $('#tab-setup')); refreshSetup(); };
+
+// ---------- Setup Wizard ----------
+const setupChecks = $('#setup-checks'), setupLoginOut = $('#setup-login-out');
+async function refreshSetup() {
+  let d;
+  try { d = await api('/api/setup/status'); } catch { return; }
+  setupChecks.innerHTML = '';
+  const rows = [
+    { id: 'desktop', name: `Desktop (${d.transport})`, ok: d.novnc_ready, detail: d.novnc_ready ? 'noVNC ready' : 'noVNC missing' },
+    { id: 'freebuff', name: 'Freebuff (DeepSeek)', ok: d.checks.freebuff.ok, detail: d.checks.freebuff.detail, login: true },
+    { id: 'claude', name: 'Claude Plan', ok: d.checks.claude.ok, detail: d.checks.claude.detail, login: true },
+    { id: 'agy', name: 'Antigravity (agy)', ok: d.checks.agy.ok, detail: d.checks.agy.detail },
+    { id: 'jcode', name: 'J-Code Harness', ok: d.checks.jcode.ok, detail: d.checks.jcode.detail, login: true },
+    { id: 'local', name: 'Local llama.cpp', ok: d.checks.local.ok, detail: d.checks.local.detail },
+    { id: 'code', name: 'Coding Sessions', ok: d.checks.code.ok, detail: d.checks.code.detail },
+  ];
+  for (const r of rows) {
+    const card = el('div', 'setup-card');
+    const left = el('div', 'setup-card-info');
+    left.append(
+      el('div', 'setup-card-name', r.name),
+      el('div', 'setup-card-detail', r.detail),
+    );
+    const right = el('div', 'setup-card-actions');
+    const badge = el('span', 'status-tag ' + (r.ok ? 'ok' : 'off'), r.ok ? 'ready' : r.detail);
+    right.append(badge);
+    if (r.login) {
+      const btn = el('button', 'btn ghost small', 'Sign in');
+      btn.type = 'button';
+      btn.onclick = async () => {
+        setupLoginOut.hidden = false;
+        setupLoginOut.textContent = `Starting ${r.id} login…`;
+        try {
+          const res = await api('/api/setup/login', { method: 'POST', body: { provider: r.id } });
+          setupLoginOut.innerHTML = '';
+          if (res.url) {
+            const a = el('a', '', `Open ${r.id} sign-in page`);
+            a.href = res.url; a.target = '_blank'; a.rel = 'noopener noreferrer';
+            setupLoginOut.append(a, '\n');
+          }
+          setupLoginOut.append(res.output || 'Login started.');
+        } catch (err) { setupLoginOut.textContent = err.message; }
+      };
+      right.append(btn);
+    }
+    card.append(left, right);
+    setupChecks.append(card);
+  }
+}
+
+$('#setup-pass-form').onsubmit = async (e) => {
+  e.preventDefault();
+  const username = $('#setup-user').value.trim() || 'admin';
+  const password = $('#setup-pass').value;
+  try {
+    const r = await api('/api/setup/password', { method: 'POST', body: { username, password } });
+    $('#setup-pass').value = '';
+    toast(r.message || 'Password saved.');
+  } catch (err) { toast(err.message); }
+};
+
+// ---------- Connections & MCPs ----------
+const connKind = $('#conn-kind'), connTransport = $('#conn-transport'), connList = $('#conn-list'), connEmpty = $('#conn-empty'), connPresets = $('#conn-presets');
+const CONN_ICONS = {
+  filesystem: '<svg viewBox="0 0 20 20"><path d="M3 5.5A1.5 1.5 0 0 1 4.5 4h3.4l1.5 1.7H15.5A1.5 1.5 0 0 1 17 7.2v7.3a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 14.5z"/></svg>',
+  fetch: '<svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="7"/><path d="M3.5 10h13M10 3a11 11 0 0 1 0 14M10 3a11 11 0 0 0 0 14"/></svg>',
+  playwright: '<svg viewBox="0 0 20 20"><rect x="3" y="4" width="14" height="12" rx="2"/><path d="M3 7.5h14M7 11l2 2 4-4"/></svg>',
+  memory: '<svg viewBox="0 0 20 20"><circle cx="6" cy="6" r="2"/><circle cx="14" cy="6" r="2"/><circle cx="10" cy="14" r="2"/><path d="M7.6 7.2 9.2 12.2M12.4 7.2 10.8 12.2M8 6h4"/></svg>',
+  github: '<svg viewBox="0 0 20 20"><path d="M10 2.5a7.5 7.5 0 0 0-2.37 14.62c.38.07.52-.16.52-.36v-1.3c-2.1.46-2.54-.9-2.54-.9-.34-.87-.84-1.1-.84-1.1-.68-.47.05-.46.05-.46.76.05 1.16.78 1.16.78.67 1.15 1.76.82 2.19.63.07-.49.26-.82.48-1.01-1.68-.19-3.44-.84-3.44-3.73 0-.82.3-1.5.78-2.03-.08-.19-.34-.96.07-2 0 0 .64-.2 2.08.78a7.2 7.2 0 0 1 3.78 0c1.44-.98 2.08-.78 2.08-.78.41 1.04.15 1.81.07 2 .49.53.78 1.21.78 2.03 0 2.9-1.77 3.54-3.45 3.73.27.23.51.69.51 1.39v2.06c0 .2.14.43.52.36A7.5 7.5 0 0 0 10 2.5z"/></svg>',
+  slack: '<svg viewBox="0 0 20 20"><path d="M7 3.5a1.5 1.5 0 0 1 3 0V7H7a1.5 1.5 0 0 1 0-3.5zM13 3.5a1.5 1.5 0 0 1 0 3H10V3.5a1.5 1.5 0 0 1 3 0zM16.5 10a1.5 1.5 0 0 1-1.5 1.5H11.5V8.5H15A1.5 1.5 0 0 1 16.5 10zM10 16.5a1.5 1.5 0 0 1-1.5-1.5V11.5h3V15a1.5 1.5 0 0 1-1.5 1.5zM3.5 10A1.5 1.5 0 0 1 5 8.5h3.5v3H5A1.5 1.5 0 0 1 3.5 10z"/></svg>',
+  linear: '<svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="7"/><path d="M5.5 12.5 12.5 5.5M7 14.5 14.5 7"/></svg>',
+  notion: '<svg viewBox="0 0 20 20"><rect x="4" y="3.5" width="12" height="13" rx="1.5"/><path d="M7.5 13V7l5 6V7"/></svg>',
+  drive: '<svg viewBox="0 0 20 20"><path d="M7 4h6l4 7-3 5H6l-3-5z"/><path d="M7 4l6 12M3 11h14"/></svg>',
+  gmail: '<svg viewBox="0 0 20 20"><rect x="3" y="5" width="14" height="10" rx="1.5"/><path d="M3.5 6 10 11l6.5-5"/></svg>',
+};
+const CONN_PRESETS = [
+  { name: 'Filesystem', icon: 'filesystem', kind: 'mcp', transport: 'stdio', command: 'npx', args: ['-y', '@modelcontextprotocol/server-filesystem', '/tmp'], desc: 'Read & write local files', repo: 'modelcontextprotocol/servers', url: 'https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem' },
+  { name: 'Fetch', icon: 'fetch', kind: 'mcp', transport: 'stdio', command: 'uvx', args: ['mcp-server-fetch'], desc: 'Fetch & parse web pages', repo: 'modelcontextprotocol/servers', url: 'https://github.com/modelcontextprotocol/servers/tree/main/src/fetch' },
+  { name: 'Playwright', icon: 'playwright', kind: 'mcp', transport: 'stdio', command: 'npx', args: ['-y', '@playwright/mcp@latest'], desc: 'Headless browser automation', repo: 'microsoft/playwright-mcp', url: 'https://github.com/microsoft/playwright-mcp' },
+  { name: 'Memory', icon: 'memory', kind: 'mcp', transport: 'stdio', command: 'npx', args: ['-y', '@modelcontextprotocol/server-memory'], desc: 'Knowledge graph memory', repo: 'modelcontextprotocol/servers', url: 'https://github.com/modelcontextprotocol/servers/tree/main/src/memory' },
+  { name: 'GitHub', icon: 'github', kind: 'connector', service: 'github', desc: 'Repos, PRs & issues', repo: 'github/github-mcp-server', url: 'https://github.com/github/github-mcp-server', needsToken: true },
+  { name: 'Slack', icon: 'slack', kind: 'connector', service: 'slack', desc: 'Channels & messages', repo: 'slack.com/apps', url: 'https://api.slack.com/apps', needsToken: true },
+  { name: 'Linear', icon: 'linear', kind: 'connector', service: 'linear', desc: 'Issues & projects', repo: 'linear.app/settings/api', url: 'https://linear.app/settings/api', needsToken: true },
+  { name: 'Notion', icon: 'notion', kind: 'connector', service: 'notion', desc: 'Pages & databases', repo: 'makenotion/notion-mcp-server', url: 'https://github.com/makenotion/notion-mcp-server', needsToken: true },
+  { name: 'Google Drive', icon: 'drive', kind: 'connector', service: 'google-drive', desc: 'Docs & files', repo: 'workspace.google.com', url: 'https://console.cloud.google.com/apis/library/drive.googleapis.com', needsToken: true },
+  { name: 'Gmail', icon: 'gmail', kind: 'connector', service: 'gmail', desc: 'Email & drafts', repo: 'workspace.google.com', url: 'https://console.cloud.google.com/apis/library/gmail.googleapis.com', needsToken: true },
+];
+
+function renderConnPresets(existingItems) {
+  const existing = new Set((existingItems || []).map((x) => x.name.toLowerCase()));
+  connPresets.innerHTML = '';
+  for (const p of CONN_PRESETS) {
+    const added = existing.has(p.name.toLowerCase());
+    const card = el('div', 'conn-tile' + (added ? ' added' : ''));
+    const top = el('div', 'conn-tile-top');
+    const iconWrap = el('span', 'conn-tile-icon');
+    iconWrap.innerHTML = CONN_ICONS[p.icon] || CONN_ICONS.fetch;
+    const titleWrap = el('div', 'conn-tile-title');
+    titleWrap.append(
+      el('div', 'conn-tile-name', p.name),
+      el('div', 'conn-tile-desc', p.desc),
+    );
+    const actionBtn = el('button', 'btn small ' + (added ? 'ghost' : 'primary'), added ? 'Connected' : (p.needsToken ? 'Configure' : 'Connect'));
+    actionBtn.type = 'button';
+    actionBtn.disabled = added;
+    actionBtn.onclick = async () => {
+      if (p.needsToken) {
+        connKind.value = 'connector';
+        syncConnFields();
+        $('#conn-name').value = p.name;
+        $('#conn-service').value = p.service;
+        $('#conn-token').focus();
+        return;
+      }
+      try {
+        await api('/api/connections', {
+          method: 'POST',
+          body: { kind: p.kind, name: p.name, description: p.desc, enabled: true, transport: p.transport, command: p.command, args: p.args },
+        });
+        refreshConnections();
+      } catch (err) { toast(err.message); }
+    };
+    top.append(iconWrap, titleWrap, actionBtn);
+    const foot = el('div', 'conn-tile-foot');
+    const tag = el('span', 'conn-tile-tag', p.kind === 'mcp' ? 'MCP' : 'App');
+    const repoLink = el('a', 'conn-tile-repo mono', p.repo);
+    repoLink.href = p.url;
+    repoLink.target = '_blank';
+    repoLink.rel = 'noopener noreferrer';
+    foot.append(tag, repoLink);
+    card.append(top, foot);
+    connPresets.append(card);
+  }
+}
+
+function syncConnFields() {
+  const isMcp = connKind.value === 'mcp';
+  $('#conn-fields-mcp').hidden = !isMcp;
+  $('#conn-fields-connector').hidden = isMcp;
+  $('#conn-command').hidden = connTransport.value !== 'stdio';
+  $('#conn-url').hidden = connTransport.value !== 'http';
+}
+connKind.onchange = syncConnFields;
+connTransport.onchange = syncConnFields;
+syncConnFields();
+
+async function refreshConnections() {
+  let data;
+  try { data = await api('/api/connections'); } catch { renderConnPresets([]); return; }
+  const items = data.items || [];
+  renderConnPresets(items);
+  connList.innerHTML = '';
+  connEmpty.hidden = items.length > 0;
+  for (const item of items) {
+    const li = el('li', 'vault-item');
+    const head = el('div', 'vault-item-head');
+    head.append(
+      el('span', 'vault-kind-tag', item.kind === 'mcp' ? `mcp · ${item.transport}` : (item.service || 'connector')),
+      el('strong', 'vault-item-label', item.name),
+      el('span', 'status-tag', item.enabled ? 'on' : 'off'),
+    );
+    const meta = el('div', 'vault-item-meta mono');
+    if (item.kind === 'mcp') {
+      meta.textContent = item.transport === 'stdio' ? `${item.command} ${(item.args || []).join(' ')}`.trim() : item.url;
+    } else {
+      meta.textContent = [item.account, item.has_token ? 'token saved' : ''].filter(Boolean).join(' · ');
+    }
+    const statusLine = el('div', 'vault-item-meta');
+    const actions = el('div', 'vault-item-actions');
+    const togBtn = el('button', 'btn ghost small', item.enabled ? 'Disable' : 'Enable');
+    togBtn.type = 'button';
+    togBtn.onclick = async () => {
+      try { await api(`/api/connections/${item.id}/toggle`, { method: 'POST' }); refreshConnections(); }
+      catch (err) { toast(err.message); }
+    };
+    const testBtn = el('button', 'btn ghost small', 'Test');
+    testBtn.type = 'button';
+    testBtn.onclick = async () => {
+      statusLine.textContent = 'Testing…';
+      try {
+        const r = await api(`/api/connections/${item.id}/test`, { method: 'POST' });
+        statusLine.textContent = r.ok ? `✓ ${r.message}` : `✗ ${r.error}`;
+      } catch (err) { statusLine.textContent = `✗ ${err.message}`; }
+    };
+    const delBtn = el('button', 'btn danger small', 'Delete');
+    delBtn.type = 'button';
+    delBtn.onclick = async () => {
+      try { await api(`/api/connections/${item.id}`, { method: 'DELETE' }); refreshConnections(); }
+      catch (err) { toast(err.message); }
+    };
+    actions.append(togBtn, testBtn, delBtn);
+    li.append(head, meta, statusLine, actions);
+    connList.append(li);
+  }
+}
+
+$('#conn-form').onsubmit = async (e) => {
+  e.preventDefault();
+  const kind = connKind.value;
+  const name = $('#conn-name').value.trim();
+  if (!name) return;
+  const body = { kind, name, enabled: true };
+  if (kind === 'mcp') {
+    body.transport = connTransport.value;
+    if (body.transport === 'stdio') {
+      const parts = $('#conn-command').value.trim().split(/\s+/).filter(Boolean);
+      body.command = parts[0] || '';
+      body.args = parts.slice(1);
+    } else {
+      body.url = $('#conn-url').value.trim();
+    }
+  } else {
+    body.service = $('#conn-service').value.trim();
+    body.account = $('#conn-account').value.trim();
+    body.token = $('#conn-token').value;
+  }
+  try {
+    await api('/api/connections', { method: 'POST', body });
+    $('#conn-form').reset();
+    syncConnFields();
+    refreshConnections();
+  } catch (err) { toast(err.message); }
+};
+
+// ---------- Vault ----------
+const vaultKind = $('#vault-kind'), vaultList = $('#vault-list'), vaultEmpty = $('#vault-empty');
+function syncVaultFields() {
+  const k = vaultKind.value;
+  $('#vault-fields-login').hidden = k !== 'login';
+  $('#vault-fields-card').hidden = k !== 'card';
+  $('#vault-fields-context').hidden = k !== 'context';
+}
+vaultKind.onchange = syncVaultFields;
+syncVaultFields();
+
+async function refreshVault() {
+  let data;
+  try { data = await api('/api/vault'); } catch { return; }
+  const items = data.items || [];
+  vaultList.innerHTML = '';
+  vaultEmpty.hidden = items.length > 0;
+  for (const item of items) {
+    const li = el('li', 'vault-item');
+    const head = el('div', 'vault-item-head');
+    head.append(el('span', 'vault-kind-tag', item.kind), el('strong', 'vault-item-label', item.label));
+    const meta = el('div', 'vault-item-meta');
+    if (item.kind === 'login') {
+      meta.textContent = [item.site, item.username, item.has_password ? '••••••' : ''].filter(Boolean).join(' · ');
+    } else if (item.kind === 'card') {
+      meta.textContent = [item.cardholder, item.card_last4 ? `•••• ${item.card_last4}` : '', item.exp].filter(Boolean).join(' · ');
+    } else {
+      meta.textContent = item.content_preview || '';
+    }
+    const revealed = el('pre', 'vault-revealed mono');
+    revealed.hidden = true;
+    const actions = el('div', 'vault-item-actions');
+    const revBtn = el('button', 'btn ghost small', 'Reveal');
+    revBtn.type = 'button';
+    revBtn.onclick = async () => {
+      if (!revealed.hidden) { revealed.hidden = true; revBtn.textContent = 'Reveal'; return; }
+      try {
+        const d = await api(`/api/vault/${item.id}/reveal`);
+        const it = d.item;
+        if (it.kind === 'login') revealed.textContent = `user: ${it.username}\npass: ${it.password}${it.site ? `\nsite: ${it.site}` : ''}`;
+        else if (it.kind === 'card') revealed.textContent = `holder: ${it.cardholder}\nnumber: ${it.card_number}\nexp: ${it.exp}  cvv: ${it.cvv}`;
+        else revealed.textContent = it.content;
+        revealed.hidden = false; revBtn.textContent = 'Hide';
+      } catch (err) { toast(err.message); }
+    };
+    const delBtn = el('button', 'btn danger small', 'Delete');
+    delBtn.type = 'button';
+    delBtn.onclick = async () => {
+      try { await api(`/api/vault/${item.id}`, { method: 'DELETE' }); refreshVault(); }
+      catch (err) { toast(err.message); }
+    };
+    actions.append(revBtn, delBtn);
+    li.append(head, meta, revealed, actions);
+    vaultList.append(li);
+  }
+}
+
+$('#vault-form').onsubmit = async (e) => {
+  e.preventDefault();
+  const kind = vaultKind.value;
+  const label = $('#vault-label').value.trim();
+  if (!label) return;
+  const body = { kind, label };
+  if (kind === 'login') {
+    body.site = $('#vault-site').value.trim();
+    body.username = $('#vault-username').value.trim();
+    body.password = $('#vault-password').value;
+  } else if (kind === 'card') {
+    body.cardholder = $('#vault-cardholder').value.trim();
+    body.card_number = $('#vault-card-number').value.trim();
+    body.exp = $('#vault-exp').value.trim();
+    body.cvv = $('#vault-cvv').value.trim();
+  } else {
+    body.content = $('#vault-content').value;
+    body.secret = $('#vault-secret').checked;
+  }
+  try {
+    await api('/api/vault', { method: 'POST', body });
+    $('#vault-form').reset();
+    syncVaultFields();
+    refreshVault();
+  } catch (err) { toast(err.message); }
+};
 
 // ---------- Code sessions ----------
 const codeView = $('#code-view'), term = $('#code-term'), codeInput = $('#code-input'), codeSend = $('#code-send');
@@ -347,11 +657,82 @@ setInterval(refreshCodeTerm, 1000);
 setInterval(() => { if (!codeView.hidden) refreshCodeList(); }, 5000);
 refreshChat();
 
-// Deep links: /#tasks opens the task list, /#code the coding sessions.
+// ---------- Visual Walkthrough & First-Run Onboarding ----------
+const tourOverlay = $('#tour-overlay'), tourSpot = $('#tour-spotlight'), tourCard = $('#tour-card');
+const TOUR_STEPS = [
+  { sel: '#screen-wrap', title: '1. Live Desktop', body: 'Watch Duet work in Chrome and Ubuntu apps in real time. Click "Take over" in the top bar anytime to type or click yourself, then "Hand back".' },
+  { sel: '#duet-model', title: '2. Choose a Brain', body: 'Switch between Freebuff (DeepSeek), Claude Plan, J-Code, Antigravity, or your local Inkling-2-Mini model.' },
+  { sel: '#chat-pane', title: '3. Desktop-First Chat', body: 'Duet always checks the desktop screen first before acting or replying, verifies every step, and saves reusable lessons across runs.' },
+  { sel: '#tab-vault', title: '4. Vault (Passwords & Cards)', body: 'Save logins, credit cards, and personal context. Duet sees a masked index and looks them up only when needed.', pre: () => $('#tab-vault').click() },
+  { sel: '#tab-connections', title: '5. Connections & MCPs', body: 'One-click connect MCP servers (Filesystem, Fetch, Playwright, Memory) and app integrations (GitHub, Slack, Linear, Notion).', pre: () => $('#tab-connections').click() },
+  { sel: '#tab-setup', title: '6. Setup & Coding Sessions', body: 'Use Setup anytime to check bridge health, sign into Freebuff/Claude/J-Code, or set a viewer password. Use the Code tab for live terminal sessions.', pre: () => $('#tab-setup').click() },
+];
+let tourIdx = 0;
+
+function positionTour() {
+  const step = TOUR_STEPS[tourIdx];
+  if (!step) return;
+  if (step.pre) step.pre();
+  const target = $(step.sel);
+  $('#tour-step').textContent = `Step ${tourIdx + 1} of ${TOUR_STEPS.length}`;
+  $('#tour-title').textContent = step.title;
+  $('#tour-body').textContent = step.body;
+  $('#tour-prev').disabled = tourIdx === 0;
+  $('#tour-next').textContent = tourIdx === TOUR_STEPS.length - 1 ? 'Done' : 'Next';
+
+  if (target) {
+    const r = target.getBoundingClientRect();
+    const pad = 6;
+    tourSpot.style.left = `${Math.max(4, r.left - pad)}px`;
+    tourSpot.style.top = `${Math.max(4, r.top - pad)}px`;
+    tourSpot.style.width = `${Math.min(window.innerWidth - 8, r.width + pad * 2)}px`;
+    tourSpot.style.height = `${Math.min(window.innerHeight - 8, r.height + pad * 2)}px`;
+    const cw = 320, ch = 190;
+    let cx = r.left;
+    let cy = r.bottom + 14;
+    if (cy + ch > window.innerHeight - 12) cy = Math.max(12, r.top - ch - 14);
+    if (cx + cw > window.innerWidth - 12) cx = Math.max(12, window.innerWidth - cw - 12);
+    tourCard.style.left = `${Math.max(12, cx)}px`;
+    tourCard.style.top = `${cy}px`;
+  }
+}
+
+function startTour() {
+  tourIdx = 0;
+  tourOverlay.hidden = false;
+  positionTour();
+}
+
+function endTour() {
+  tourOverlay.hidden = true;
+  localStorage.setItem('duet_onboarded', '1');
+  $('#tab-chat').click();
+}
+
+$('#tour-btn').onclick = startTour;
+$('#tour-skip').onclick = endTour;
+$('#tour-prev').onclick = () => { if (tourIdx > 0) { tourIdx--; positionTour(); } };
+$('#tour-next').onclick = () => {
+  if (tourIdx < TOUR_STEPS.length - 1) { tourIdx++; positionTour(); }
+  else endTour();
+};
+$('#setup-finish-btn').onclick = () => {
+  localStorage.setItem('duet_onboarded', '1');
+  startTour();
+};
+window.addEventListener('resize', () => { if (!tourOverlay.hidden) positionTour(); });
+
+// Deep links: /#tasks, /#vault, /#connections, /#setup, /#code, or first-run onboarding.
 function fromHash() {
   if (location.hash === '#tasks') $('#tab-tasks').click();
-  if (location.hash === '#code') $('#tab-code').click();
-  if (location.hash === '#chat') $('#tab-chat').click();
+  else if (location.hash === '#vault') $('#tab-vault').click();
+  else if (location.hash === '#connections') $('#tab-connections').click();
+  else if (location.hash === '#setup') $('#tab-setup').click();
+  else if (location.hash === '#code') $('#tab-code').click();
+  else if (location.hash === '#chat') $('#tab-chat').click();
 }
 window.addEventListener('hashchange', fromHash);
 fromHash();
+if (!location.hash && !localStorage.getItem('duet_onboarded')) {
+  $('#tab-setup').click();
+}

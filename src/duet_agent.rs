@@ -1,0 +1,2652 @@
+//! Inkling Duet agent: chat and background tasks, each a run of the same tool loop.
+//!
+//! There is one desktop, so runs take turns on it (`desktop_lock`): the chat and every
+//! queued task wait for the run ahead of them. A human takeover (the lease) pauses
+//! whichever run holds it.
+
+use std::collections::{HashMap, HashSet};
+use std::future::Future;
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use thiserror::Error;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::sync::{broadcast, Mutex, RwLock};
+use tokio::task::JoinHandle;
+use tracing::{debug, warn};
+use uuid::Uuid;
+
+use crate::connections::{ConnectionKind, ConnectionStore, McpTransport};
+use crate::memory::{LessonInput, MemoryStore};
+use crate::vault::VaultStore;
+
+pub const MAX_TURNS: usize = 100;
+pub const MAX_TOTAL_TURNS: usize = 500;
+pub const MAX_TASKS: usize = 50;
+
+pub const SYSTEM_PROMPT: &str = "\
+You are Inkling Duet, an autonomous desktop & workflow assistant controlling Chrome and Ubuntu apps (1280x800).
+- ALWAYS call get_desktop_state first on every prompt before answering or acting, so you always see what is currently on the desktop screen.
+- Desktop / browser loop (Observe -> Act -> Verify):
+  1. Coordinates are raw screen pixels (x 0..1280, y 0..800), never normalized 0..1000. Use delivery_mode='foreground' for clicks/typing, or launch_app(name='google-chrome', urls=[...]) to open URLs.
+  2. Verify every action with get_desktop_state. Never repeat the exact same failing click twice: adjust coordinates, scroll, use keyboard shortcuts (Tab/Enter/Ctrl+L), or run_python.
+  3. Dismiss cookie banners/popups and wait() when pages are loading.
+- Vault, Connections & Memory:
+  1. Check the Vault index and call vault_get(query) for saved logins, credit cards, or personal context BEFORE calling ask_human.
+  2. Check enabled Connections/MCPs and use mcp_call(server, tool, arguments) when an external MCP tool is faster or more reliable than UI clicking.
+  3. Call remember_lesson(category, subject, lesson) whenever you learn a user preference, site quirk, or reliable workflow, and recall_lessons(query) when starting on a familiar site/app.
+- Progress & Human handoff:
+  1. Keep working until the full job is done. Call checkpoint(summary) after finishing each subtask to compact context and reset your step counter.
+  2. Only call ask_human for things only the user can do (2FA, CAPTCHA, missing credentials, payment confirmation, or ambiguous choices).
+- Use run_python for exact math, parsing, or data processing. Be concise.
+- When replying without tool calls, you may end with one last line `Suggestions: first | second | third`: 2-3 short replies the user is likely to send next.";
+
+pub const TASK_PROMPT: &str = "\
+This is a background task: nobody is watching the chat. Work it through to completion autonomously.
+Verify your final state on screen, save any reusable lesson with remember_lesson, and only pause via ask_human for 2FA, CAPTCHA, missing credentials, or an explicit user decision.";
+
+/// Callback returning `true` when a human viewer currently holds the desktop lease.
+pub type LeaseCheckFn = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// Errors returned by `DuetAgent` HTTP/MCP/state operations.
+#[derive(Debug, Error)]
+pub enum AgentError {
+    #[error("prompt required")]
+    PromptRequired,
+    #[error("{0}")]
+    Conflict(String),
+    #[error("No such task")]
+    TaskNotFound,
+    #[error("Unknown action")]
+    UnknownAction,
+    #[error("HTTP error: {0}")]
+    Http(#[from] reqwest::Error),
+    #[error("{0}")]
+    Bridge(String),
+    #[error("MCP error: {0}")]
+    Mcp(String),
+    #[error("JSON error: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+/// Configuration required by `DuetAgent`.
+#[derive(Debug, Clone)]
+pub struct AgentConfig {
+    pub llm_url: String,
+    pub local_model: String,
+    pub agy_url: String,
+    pub freebuff_url: String,
+    pub claude_url: String,
+    pub jcode_url: String,
+    pub brains: Vec<String>,
+    pub default_brain: String,
+    pub python: String,
+    pub work_dir: PathBuf,
+    pub vault_path: Option<PathBuf>,
+    pub connections_path: Option<PathBuf>,
+    pub memory_path: Option<PathBuf>,
+    pub cua_command: Vec<String>,
+}
+
+impl Default for AgentConfig {
+    fn default() -> Self {
+        Self {
+            llm_url: "http://127.0.0.1:8084/v1/chat/completions".to_string(),
+            local_model: "Inkling-2-Mini-Uncensored".to_string(),
+            agy_url: "http://127.0.0.1:8816/turn".to_string(),
+            freebuff_url: "http://127.0.0.1:8827/turn".to_string(),
+            claude_url: "http://127.0.0.1:8819/turn".to_string(),
+            jcode_url: "http://127.0.0.1:8818/turn".to_string(),
+            brains: vec![
+                "local".to_string(),
+                "freebuff".to_string(),
+                "agy".to_string(),
+                "claude".to_string(),
+                "jcode".to_string(),
+            ],
+            default_brain: String::new(),
+            python: "python3".to_string(),
+            work_dir: PathBuf::from("/tmp"),
+            vault_path: None,
+            connections_path: None,
+            memory_path: None,
+            cua_command: Vec::new(),
+        }
+    }
+}
+
+/// A selectable brain model entry exposed in `/api/duet/state`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelInfo {
+    pub id: String,
+    pub label: String,
+}
+
+/// Return the models offered by each brain.
+pub fn brain_models(local_model: &str) -> HashMap<&'static str, Vec<ModelInfo>> {
+    let mut map = HashMap::new();
+    map.insert(
+        "local",
+        vec![ModelInfo {
+            id: local_model.to_string(),
+            label: format!("{local_model} · local"),
+        }],
+    );
+    map.insert(
+        "freebuff",
+        vec![ModelInfo {
+            id: "freebuff:deepseek".to_string(),
+            label: "DeepSeek V4.1 Flash · Freebuff".to_string(),
+        }],
+    );
+    map.insert(
+        "agy",
+        vec![
+            ModelInfo {
+                id: "agy:gemini-4-hydrogen-medium".to_string(),
+                label: "Gemini 4 Hydrogen · Antigravity".to_string(),
+            },
+            ModelInfo {
+                id: "agy:claude-sonnet-5-5-medium".to_string(),
+                label: "Claude Sonnet 5.5 · Antigravity".to_string(),
+            },
+            ModelInfo {
+                id: "agy:claude-opus-5-5-medium".to_string(),
+                label: "Claude Opus 5.5 · Antigravity".to_string(),
+            },
+        ],
+    );
+    map.insert(
+        "claude",
+        vec![
+            ModelInfo {
+                id: "claude:sonnet".to_string(),
+                label: "Claude Sonnet · Claude Plan".to_string(),
+            },
+            ModelInfo {
+                id: "claude:opus".to_string(),
+                label: "Claude Opus · Claude Plan".to_string(),
+            },
+            ModelInfo {
+                id: "claude:haiku".to_string(),
+                label: "Claude Haiku · Claude Plan".to_string(),
+            },
+        ],
+    );
+    map.insert(
+        "jcode",
+        vec![
+            ModelInfo {
+                id: "jcode:default".to_string(),
+                label: "J-Code · Lightweight Harness".to_string(),
+            },
+            ModelInfo {
+                id: "jcode:claude".to_string(),
+                label: "J-Code (Claude) · Harness".to_string(),
+            },
+            ModelInfo {
+                id: "jcode:openai".to_string(),
+                label: "J-Code (OpenAI) · Harness".to_string(),
+            },
+        ],
+    );
+    map
+}
+
+/// Compute the ordered list of available models for the configured brains.
+pub fn available_models(brains: &[String], local_model: &str) -> Vec<ModelInfo> {
+    let map = brain_models(local_model);
+    let mut out = Vec::new();
+    for brain in brains {
+        if let Some(models) = map.get(brain.as_str()) {
+            out.extend(models.iter().cloned());
+        }
+    }
+    out
+}
+
+/// Choose the default model id.
+pub fn default_model(default_brain: &str, available: &[ModelInfo], local_model: &str) -> String {
+    if !default_brain.is_empty() {
+        return default_brain.to_string();
+    }
+    available
+        .first()
+        .map(|m| m.id.clone())
+        .unwrap_or_else(|| local_model.to_string())
+}
+
+/// OpenAI-compatible tool schemas for the desktop agent.
+pub fn tools_schema() -> Value {
+    json!([
+        {
+            "type": "function",
+            "function": {
+                "name": "get_desktop_state",
+                "description": "Screenshot 1280x800 VM",
+                "parameters": { "type": "object", "properties": {} }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "click",
+                "description": "Click (x,y)",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "x": { "type": "integer" },
+                        "y": { "type": "integer" },
+                        "button": { "type": "string", "enum": ["left", "right", "middle"] },
+                        "count": { "type": "integer" }
+                    },
+                    "required": ["x", "y"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "type_text",
+                "description": "Type text",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "text": { "type": "string" },
+                        "x": { "type": "integer" },
+                        "y": { "type": "integer" }
+                    },
+                    "required": ["text"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "press_key",
+                "description": "Press key",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "key": { "type": "string" }
+                    },
+                    "required": ["key"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "hotkey",
+                "description": "Key combo",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "keys": { "type": "array", "items": { "type": "string" } }
+                    },
+                    "required": ["keys"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "scroll",
+                "description": "Scroll",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "direction": { "type": "string", "enum": ["up", "down", "left", "right"] },
+                        "amount": { "type": "integer" },
+                        "x": { "type": "integer" },
+                        "y": { "type": "integer" }
+                    },
+                    "required": ["direction"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "launch_app",
+                "description": "Open app or URLs",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string" },
+                        "urls": { "type": "array", "items": { "type": "string" } }
+                    },
+                    "required": ["name"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "wait",
+                "description": "Wait seconds",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "seconds": { "type": "number" }
+                    }
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "run_python",
+                "description": "Run Python 3 for math",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "code": { "type": "string" }
+                    },
+                    "required": ["code"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "checkpoint",
+                "description": "Save completed milestone/question and reset step counter",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "summary": { "type": "string" }
+                    },
+                    "required": ["summary"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "ask_human",
+                "description": "Pause for human Take over",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "message": { "type": "string" }
+                    },
+                    "required": ["message"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "vault_get",
+                "description": "Look up saved logins, credit cards, or personal context from the user's Vault by label, site, or id.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": { "type": "string", "description": "Label, site/domain, username, or vault entry id" }
+                    },
+                    "required": ["query"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "mcp_call",
+                "description": "Call a tool on an enabled external MCP server configured in the Connections tab.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "server": { "type": "string", "description": "MCP server name or id" },
+                        "tool": { "type": "string", "description": "Tool name to invoke on the MCP server (or 'list_tools' to discover tools)" },
+                        "arguments": { "type": "object", "description": "Tool arguments" }
+                    },
+                    "required": ["server", "tool"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "remember_lesson",
+                "description": "Save a reusable lesson, user preference, site quirk, or workflow so Duet remembers it across future runs.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "category": { "type": "string", "description": "preference | site_quirk | workflow | mistake" },
+                        "subject": { "type": "string", "description": "Domain, app, or topic (e.g. amazon.com)" },
+                        "lesson": { "type": "string", "description": "Concise actionable rule" }
+                    },
+                    "required": ["lesson"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "recall_lessons",
+                "description": "Search learned lessons and preferences from past runs.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": { "type": "string", "description": "Keywords, domain, or app name" }
+                    },
+                    "required": ["query"]
+                }
+            }
+        }
+    ])
+}
+
+/// JSON schema passed to `agy` and `freebuff` bridges for structured responses.
+pub fn agy_response_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "thought": { "type": "string" },
+            "content": { "type": "string" },
+            "suggestions": { "type": "array", "items": { "type": "string" } },
+            "tool_calls": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string" },
+                        "arguments": { "type": "object" }
+                    },
+                    "required": ["name", "arguments"]
+                }
+            }
+        },
+        "required": ["tool_calls"]
+    })
+}
+
+/// Kind of agent run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunKind {
+    Chat,
+    Task,
+}
+
+/// Run status matching `duet-ui.js` expectations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunStatus {
+    Idle,
+    Waiting,
+    Queued,
+    Running,
+    PausedHuman,
+    NeedsInput,
+    Ready,
+    Failed,
+    Resolved,
+    Error,
+}
+
+impl RunStatus {
+    pub fn is_active(self) -> bool {
+        matches!(
+            self,
+            Self::Waiting | Self::Queued | Self::Running | Self::PausedHuman
+        )
+    }
+}
+
+/// A single event emitted during a chat or background task run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentEvent {
+    pub id: u64,
+    pub ts: f64,
+    pub kind: String,
+    pub text: String,
+}
+
+/// Real-time broadcast message for SSE / WebSocket subscribers in `server.rs`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AgentBroadcast {
+    Event { run_id: String, event: AgentEvent },
+    StatusChanged { run_id: String, status: RunStatus },
+    TaskDeleted { run_id: String },
+}
+
+/// Summary view of a task or run.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RunSummary {
+    pub id: String,
+    pub title: String,
+    pub status: RunStatus,
+    pub model: String,
+    pub created: f64,
+    pub updated: f64,
+    pub result: String,
+    pub steps: usize,
+}
+
+/// Detailed view of a task including events and suggested replies.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RunDetail {
+    #[serde(flatten)]
+    pub summary: RunSummary,
+    pub events: Vec<AgentEvent>,
+    pub suggestions: Vec<String>,
+}
+
+/// Desktop lock status returned in `/api/duet/state`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DesktopStatus {
+    pub busy: bool,
+    pub run: Option<String>,
+    pub title: Option<String>,
+}
+
+/// Full state response matching `GET /api/duet/state`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentStateResponse {
+    pub status: RunStatus,
+    pub model: String,
+    pub models: Vec<ModelInfo>,
+    pub human_holds: bool,
+    pub events: Vec<AgentEvent>,
+    pub suggestions: Vec<String>,
+    pub desktop: DesktopStatus,
+    pub tasks: Vec<RunSummary>,
+}
+
+/// Response for `POST /api/duet/send`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SendChatResponse {
+    pub ok: bool,
+    pub status: RunStatus,
+    pub model: String,
+}
+
+/// Response for `POST /api/duet/tasks/{tid}/{action}`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TaskActionResponse {
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task: Option<RunSummary>,
+}
+
+fn unix_now() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    s.chars().take(max_chars).collect()
+}
+
+fn new_task_id() -> String {
+    let raw = Uuid::new_v4().simple().to_string();
+    format!("t{}", &raw[..8])
+}
+
+/// Internal state for a single chat or background task run.
+pub struct Run {
+    pub id: String,
+    pub kind: RunKind,
+    pub title: String,
+    pub status: RunStatus,
+    pub model: String,
+    pub messages: Vec<Value>,
+    pub events: Vec<AgentEvent>,
+    pub next_id: u64,
+    pub handle: Option<JoinHandle<()>>,
+    pub cancel_requested: bool,
+    pub bridge_conversation_id: Option<String>,
+    pub bridge_sent_count: usize,
+    pub suggestions: Vec<String>,
+    pub result: String,
+    pub created: f64,
+    pub updated: f64,
+}
+
+impl Run {
+    pub fn new(kind: RunKind, title: impl Into<String>, model: impl Into<String>) -> Self {
+        let now = unix_now();
+        let (id, status) = match kind {
+            RunKind::Chat => ("chat".to_string(), RunStatus::Idle),
+            RunKind::Task => (new_task_id(), RunStatus::Queued),
+        };
+        Self {
+            id,
+            kind,
+            title: title.into(),
+            status,
+            model: model.into(),
+            messages: Vec::new(),
+            events: Vec::new(),
+            next_id: 1,
+            handle: None,
+            cancel_requested: false,
+            bridge_conversation_id: None,
+            bridge_sent_count: 0,
+            suggestions: Vec::new(),
+            result: String::new(),
+            created: now,
+            updated: now,
+        }
+    }
+
+    pub fn add_event(&mut self, kind: &str, text: impl Into<String>) -> AgentEvent {
+        let now = unix_now();
+        let evt = AgentEvent {
+            id: self.next_id,
+            ts: now,
+            kind: kind.to_string(),
+            text: text.into(),
+        };
+        self.next_id += 1;
+        self.updated = now;
+        self.events.push(evt.clone());
+        if self.events.len() > 300 {
+            let drain_count = self.events.len() - 300;
+            self.events.drain(0..drain_count);
+        }
+        evt
+    }
+
+    pub fn reset_bridge(&mut self) {
+        self.bridge_conversation_id = None;
+        self.bridge_sent_count = 0;
+    }
+
+    pub fn is_busy(&self) -> bool {
+        self.handle
+            .as_ref()
+            .is_some_and(|h| !h.is_finished())
+    }
+
+    pub fn summary(&self) -> RunSummary {
+        RunSummary {
+            id: self.id.clone(),
+            title: self.title.clone(),
+            status: self.status,
+            model: self.model.clone(),
+            created: self.created,
+            updated: self.updated,
+            result: truncate_chars(&self.result, 280),
+            steps: self.events.iter().filter(|e| e.kind == "tool").count(),
+        }
+    }
+
+    pub fn detail(&self) -> RunDetail {
+        RunDetail {
+            summary: self.summary(),
+            events: self.events.clone(),
+            suggestions: self.suggestions.clone(),
+        }
+    }
+
+    pub fn system_prompt(&self) -> String {
+        if self.kind == RunKind::Task {
+            format!("{SYSTEM_PROMPT}\n\n{TASK_PROMPT}")
+        } else {
+            SYSTEM_PROMPT.to_string()
+        }
+    }
+}
+
+/// Pull a trailing `Suggestions: a | b | c` line off a reply.
+pub fn split_suggestions(text: &str) -> (String, Vec<String>) {
+    // Check the last non-empty line for `suggestions:` (case-insensitive, optional markdown `**`).
+    let trimmed_end = text.trim_end();
+    let (prefix, last_line) = match trimmed_end.rfind('\n') {
+        Some(idx) => (&trimmed_end[..idx], &trimmed_end[idx + 1..]),
+        None => ("", trimmed_end),
+    };
+
+    let line_trimmed = last_line.trim();
+    let lower = line_trimmed.to_lowercase();
+    let stripped_stars = lower.trim_start_matches('*');
+    if !stripped_stars.starts_with("suggestions") {
+        return (text.to_string(), Vec::new());
+    }
+
+    // Find the ':' after `suggestions` (and any trailing `*` or spaces).
+    let Some(colon_pos) = line_trimmed.find(':') else {
+        return (text.to_string(), Vec::new());
+    };
+    let label_part = line_trimmed[..colon_pos].trim().trim_matches('*').trim();
+    if !label_part.eq_ignore_ascii_case("suggestions") {
+        return (text.to_string(), Vec::new());
+    }
+
+    let raw_items = line_trimmed[colon_pos + 1..].trim();
+    if raw_items.is_empty() {
+        return (text.to_string(), Vec::new());
+    }
+
+    let trim_chars: &[char] = &[' ', '"', '\'', '`', '*', '-'];
+    let items: Vec<String> = raw_items
+        .split('|')
+        .map(|s| s.trim_matches(trim_chars).to_string())
+        .filter(|s| !s.is_empty() && s.chars().count() <= 80)
+        .take(3)
+        .collect();
+
+    (prefix.trim_end().to_string(), items)
+}
+
+/// Replace `image_url` blocks with placeholders in all but the last `keep_last` image messages.
+pub fn prune_old_screenshots(messages: &mut [Value], keep_last: usize) {
+    let img_indices: Vec<usize> = messages
+        .iter()
+        .enumerate()
+        .filter_map(|(i, m)| {
+            let arr = m.get("content")?.as_array()?;
+            if arr
+                .iter()
+                .any(|b| b.get("type").and_then(|t| t.as_str()) == Some("image_url"))
+            {
+                Some(i)
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    if img_indices.len() <= keep_last {
+        return;
+    }
+
+    let cutoff = img_indices.len() - keep_last;
+    for &idx in &img_indices[..cutoff] {
+        if let Some(arr) = messages[idx].get_mut("content").and_then(|c| c.as_array_mut()) {
+            for block in arr.iter_mut() {
+                if block.get("type").and_then(|t| t.as_str()) == Some("image_url") {
+                    *block = json!({
+                        "type": "text",
+                        "text": "[earlier screenshot omitted]"
+                    });
+                }
+            }
+        }
+    }
+}
+
+pub fn extract_b64(data_url: &str) -> Option<&str> {
+    if !data_url.starts_with("data:") {
+        return None;
+    }
+    data_url.split_once(',').map(|(_, b64)| b64)
+}
+
+pub fn format_tools_for_bridge() -> String {
+    let schema = tools_schema();
+    let Some(arr) = schema.as_array() else {
+        return String::new();
+    };
+    let mut lines = Vec::with_capacity(arr.len());
+    for t in arr {
+        let Some(func) = t.get("function") else {
+            continue;
+        };
+        let name = func.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        let desc = func
+            .get("description")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let params = func
+            .get("parameters")
+            .and_then(|p| p.get("properties"))
+            .and_then(|p| p.as_object());
+        let required: HashSet<&str> = func
+            .get("parameters")
+            .and_then(|p| p.get("required"))
+            .and_then(|r| r.as_array())
+            .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
+            .unwrap_or_default();
+
+        let pdesc = match params {
+            Some(map) => map
+                .iter()
+                .map(|(k, v)| {
+                    let star = if required.contains(k.as_str()) { "*" } else { "" };
+                    let ty = v.get("type").and_then(|t| t.as_str()).unwrap_or("any");
+                    format!("{k}{star}: {ty}")
+                })
+                .collect::<Vec<_>>()
+                .join(", "),
+            None => String::new(),
+        };
+        lines.push(format!("- {name}({pdesc}): {desc}"));
+    }
+    lines.join("\n")
+}
+
+pub fn format_msgs_for_bridge(msgs: &[Value]) -> (String, Option<String>) {
+    let mut parts = Vec::new();
+    let mut latest_b64: Option<String> = None;
+
+    for m in msgs {
+        let role = m.get("role").and_then(|r| r.as_str()).unwrap_or("user");
+        let content = m.get("content");
+        if role == "tool" {
+            let call_id = m
+                .get("tool_call_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let text = content.and_then(|v| v.as_str()).unwrap_or("");
+            parts.push(format!("Tool result ({call_id}): {text}"));
+        } else if let Some(arr) = content.and_then(|v| v.as_array()) {
+            let mut bits = Vec::new();
+            for b in arr {
+                match b.get("type").and_then(|t| t.as_str()) {
+                    Some("text") => {
+                        if let Some(t) = b.get("text").and_then(|v| v.as_str()) {
+                            bits.push(t.to_string());
+                        }
+                    }
+                    Some("image_url") => {
+                        let url = b
+                            .get("image_url")
+                            .and_then(|u| u.get("url"))
+                            .and_then(|u| u.as_str())
+                            .unwrap_or("");
+                        if let Some(b64) = extract_b64(url) {
+                            latest_b64 = Some(b64.to_string());
+                            bits.push(
+                                "Screenshot saved to {SCREENSHOT_PATH} (1280x800). \
+                                 Open that image file and look at it before deciding your next action."
+                                    .to_string(),
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let joined = bits.join("\n");
+            if !joined.is_empty() {
+                parts.push(joined);
+            }
+        } else if role == "assistant" {
+            if let Some(text) = content.and_then(|v| v.as_str()) {
+                if !text.is_empty() {
+                    parts.push(format!("Assistant: {text}"));
+                }
+            }
+        } else if let Some(text) = content.and_then(|v| v.as_str()) {
+            if !text.is_empty() {
+                parts.push(format!("User: {text}"));
+            }
+        }
+    }
+
+    (parts.join("\n\n"), latest_b64)
+}
+
+/// Content item returned by an MCP tool invocation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum McpContent {
+    Text(String),
+    Image { mime_type: String, data: String },
+}
+
+/// Abstraction over MCP tool calling so unit tests can mock the desktop driver.
+pub trait McpCaller: Send {
+    fn call_tool<'a>(
+        &'a mut self,
+        name: &'a str,
+        arguments: Value,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<McpContent>, AgentError>> + Send + 'a>>;
+}
+
+/// JSON-RPC 2.0 over stdio MCP client for `cua-driver mcp --direct` over `docker exec` or `ssh`.
+pub struct McpClient {
+    _child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+    next_id: u64,
+}
+
+impl McpClient {
+    /// Spawn the MCP subprocess and perform the `initialize` handshake.
+    pub async fn connect(cmd: &[String]) -> Result<Self, AgentError> {
+        if cmd.is_empty() {
+            return Err(AgentError::Mcp("cua_command is empty".to_string()));
+        }
+        let mut command = Command::new(&cmd[0]);
+        command
+            .args(&cmd[1..])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+
+        let mut child = command.spawn()?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| AgentError::Mcp("Failed to open MCP stdin".to_string()))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| AgentError::Mcp("Failed to open MCP stdout".to_string()))?;
+        if let Some(stderr) = child.stderr.take() {
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(stderr);
+                let mut line = String::new();
+                while let Ok(n) = reader.read_line(&mut line).await {
+                    if n == 0 {
+                        break;
+                    }
+                    debug!("mcp stderr: {}", line.trim_end());
+                    line.clear();
+                }
+            });
+        }
+
+        let mut client = Self {
+            _child: child,
+            stdin,
+            stdout: BufReader::new(stdout),
+            next_id: 1,
+        };
+        client.initialize().await?;
+        Ok(client)
+    }
+
+    async fn write_json(&mut self, value: &Value) -> Result<(), AgentError> {
+        let mut line = serde_json::to_string(value)?;
+        line.push('\n');
+        self.stdin.write_all(line.as_bytes()).await?;
+        self.stdin.flush().await?;
+        Ok(())
+    }
+
+    async fn read_response(&mut self, expected_id: u64) -> Result<Value, AgentError> {
+        let mut line = String::new();
+        loop {
+            line.clear();
+            let n = self.stdout.read_line(&mut line).await?;
+            if n == 0 {
+                return Err(AgentError::Mcp("MCP server closed stdout unexpectedly".to_string()));
+            }
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let Ok(msg) = serde_json::from_str::<Value>(trimmed) else {
+                debug!("mcp non-json line: {trimmed}");
+                continue;
+            };
+            if msg.get("id").and_then(|v| v.as_u64()) == Some(expected_id) {
+                if let Some(err) = msg.get("error") {
+                    return Err(AgentError::Mcp(err.to_string()));
+                }
+                return Ok(msg.get("result").cloned().unwrap_or(Value::Null));
+            }
+        }
+    }
+
+    async fn initialize(&mut self) -> Result<(), AgentError> {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.write_json(&json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "clientInfo": {
+                    "name": "inkling-duet",
+                    "version": env!("CARGO_PKG_VERSION")
+                }
+            }
+        }))
+        .await?;
+        let _ = self.read_response(id).await?;
+        self.write_json(&json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/initialized"
+        }))
+        .await?;
+        Ok(())
+    }
+
+    /// Send a JSON-RPC request and await its result.
+    pub async fn request(&mut self, method: &str, params: Value) -> Result<Value, AgentError> {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.write_json(&json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params,
+        }))
+        .await?;
+        self.read_response(id).await
+    }
+}
+
+impl McpCaller for McpClient {
+    fn call_tool<'a>(
+        &'a mut self,
+        name: &'a str,
+        arguments: Value,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<McpContent>, AgentError>> + Send + 'a>> {
+        Box::pin(async move {
+            let id = self.next_id;
+            self.next_id += 1;
+            self.write_json(&json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "tools/call",
+                "params": {
+                    "name": name,
+                    "arguments": arguments
+                }
+            }))
+            .await?;
+
+            let result = self.read_response(id).await?;
+            let is_error = result
+                .get("isError")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let mut items = Vec::new();
+            if let Some(arr) = result.get("content").and_then(|c| c.as_array()) {
+                for item in arr {
+                    match item.get("type").and_then(|t| t.as_str()) {
+                        Some("image") => {
+                            let mime = item
+                                .get("mimeType")
+                                .and_then(|m| m.as_str())
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or("image/png")
+                                .to_string();
+                            let data = item
+                                .get("data")
+                                .and_then(|d| d.as_str())
+                                .unwrap_or("")
+                                .to_string();
+                            items.push(McpContent::Image {
+                                mime_type: mime,
+                                data,
+                            });
+                        }
+                        _ => {
+                            if let Some(text) = item.get("text").and_then(|t| t.as_str()) {
+                                items.push(McpContent::Text(text.to_string()));
+                            }
+                        }
+                    }
+                }
+            }
+            if is_error {
+                let err_msg = items
+                    .iter()
+                    .filter_map(|c| match c {
+                        McpContent::Text(t) => Some(t.as_str()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                return Err(AgentError::Mcp(if err_msg.is_empty() {
+                    "MCP tool returned error".to_string()
+                } else {
+                    err_msg
+                }));
+            }
+            Ok(items)
+        })
+    }
+}
+
+/// Shared mutable state inside `DuetAgent`.
+struct AgentInner {
+    chat: Run,
+    tasks: HashMap<String, Run>,
+    holder_id: Option<String>,
+    holder_title: Option<String>,
+}
+
+/// Coordinates the chat run, background task queue, desktop mutex, and event broadcast.
+#[derive(Clone)]
+pub struct DuetAgent {
+    config: Arc<AgentConfig>,
+    available_models: Vec<ModelInfo>,
+    http: reqwest::Client,
+    human_holds: LeaseCheckFn,
+    desktop_lock: Arc<Mutex<()>>,
+    inner: Arc<RwLock<AgentInner>>,
+    event_tx: broadcast::Sender<AgentBroadcast>,
+    vault: Arc<VaultStore>,
+    connections: Arc<ConnectionStore>,
+    memory: Arc<MemoryStore>,
+}
+
+impl DuetAgent {
+    /// Create a new `DuetAgent` with the given config and lease check callback.
+    pub fn new(config: AgentConfig, human_holds: LeaseCheckFn) -> Self {
+        let models = available_models(&config.brains, &config.local_model);
+        let default_m = default_model(&config.default_brain, &models, &config.local_model);
+        let chat = Run::new(RunKind::Chat, "", default_m);
+        let (event_tx, _) = broadcast::channel(256);
+        let vault_path = config
+            .vault_path
+            .clone()
+            .unwrap_or_else(|| config.work_dir.join("vault.json"));
+        let vault = Arc::new(VaultStore::new(vault_path));
+        let connections_path = config
+            .connections_path
+            .clone()
+            .unwrap_or_else(|| config.work_dir.join("connections.json"));
+        let connections = Arc::new(ConnectionStore::new(connections_path));
+        let memory_path = config
+            .memory_path
+            .clone()
+            .unwrap_or_else(|| config.work_dir.join("memory.json"));
+        let memory = Arc::new(MemoryStore::new(memory_path));
+
+        Self {
+            config: Arc::new(config),
+            available_models: models,
+            http: reqwest::Client::new(),
+            human_holds,
+            desktop_lock: Arc::new(Mutex::new(())),
+            inner: Arc::new(RwLock::new(AgentInner {
+                chat,
+                tasks: HashMap::new(),
+                holder_id: None,
+                holder_title: None,
+            })),
+            event_tx,
+            vault,
+            connections,
+            memory,
+        }
+    }
+
+    /// Access the shared Vault store.
+    pub fn vault(&self) -> &Arc<VaultStore> {
+        &self.vault
+    }
+
+    /// Access the shared Connections & MCP store.
+    pub fn connections(&self) -> &Arc<ConnectionStore> {
+        &self.connections
+    }
+
+    /// Access the shared Learning & Memory store.
+    pub fn memory(&self) -> &Arc<MemoryStore> {
+        &self.memory
+    }
+
+    /// Subscribe to real-time agent events and status transitions.
+    pub fn subscribe(&self) -> broadcast::Receiver<AgentBroadcast> {
+        self.event_tx.subscribe()
+    }
+
+    /// Return the full state snapshot (`GET /api/duet/state`).
+    pub async fn state(&self) -> AgentStateResponse {
+        let guard = self.inner.read().await;
+        let mut tasks: Vec<RunSummary> = guard.tasks.values().map(Run::summary).collect();
+        tasks.sort_by(|a, b| {
+            b.updated
+                .partial_cmp(&a.updated)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+
+        let desktop_busy = self.desktop_lock.try_lock().is_err();
+        AgentStateResponse {
+            status: guard.chat.status,
+            model: guard.chat.model.clone(),
+            models: self.available_models.clone(),
+            human_holds: (self.human_holds)(),
+            events: guard.chat.events.clone(),
+            suggestions: guard.chat.suggestions.clone(),
+            desktop: DesktopStatus {
+                busy: desktop_busy,
+                run: guard.holder_id.clone(),
+                title: guard.holder_title.clone(),
+            },
+            tasks,
+        }
+    }
+
+    /// Send a user prompt to the interactive chat (`POST /api/duet/send`).
+    pub async fn send_chat(
+        &self,
+        prompt: &str,
+        model: Option<&str>,
+    ) -> Result<SendChatResponse, AgentError> {
+        let trimmed = prompt.trim();
+        if trimmed.is_empty() {
+            return Err(AgentError::PromptRequired);
+        }
+
+        let mut guard = self.inner.write().await;
+        if guard.chat.is_busy() {
+            return Err(AgentError::Conflict(
+                "Duet is still working on the last message; stop it first.".to_string(),
+            ));
+        }
+
+        if let Some(m) = model.map(str::trim).filter(|s| !s.is_empty()) {
+            self.set_run_model(&mut guard.chat, m);
+        }
+
+        guard.chat.messages.push(json!({
+            "role": "user",
+            "content": trimmed
+        }));
+        let evt = guard.chat.add_event("user", trimmed);
+        let _ = self.event_tx.send(AgentBroadcast::Event {
+            run_id: "chat".to_string(),
+            event: evt,
+        });
+
+        let handle = self.spawn_run(RunKind::Chat, "chat".to_string());
+        guard.chat.handle = Some(handle);
+
+        Ok(SendChatResponse {
+            ok: true,
+            status: guard.chat.status,
+            model: guard.chat.model.clone(),
+        })
+    }
+
+    /// Stop the active chat run (`POST /api/duet/stop`).
+    pub async fn stop_chat(&self) {
+        let mut guard = self.inner.write().await;
+        Self::stop_run(&mut guard.chat);
+    }
+
+    /// Stop all active chat and background task runs cleanly.
+    pub async fn shutdown(&self) {
+        let mut guard = self.inner.write().await;
+        Self::stop_run(&mut guard.chat);
+        for run in guard.tasks.values_mut() {
+            Self::stop_run(run);
+        }
+    }
+
+    /// Clear chat history and stop any active chat run (`POST /api/duet/clear`).
+    pub async fn clear_chat(&self) {
+        let mut guard = self.inner.write().await;
+        Self::stop_run(&mut guard.chat);
+        guard.chat.messages.clear();
+        guard.chat.events.clear();
+        guard.chat.suggestions.clear();
+        guard.chat.reset_bridge();
+        guard.chat.status = RunStatus::Idle;
+        let _ = self.event_tx.send(AgentBroadcast::StatusChanged {
+            run_id: "chat".to_string(),
+            status: RunStatus::Idle,
+        });
+    }
+
+    /// Queue and start a new background task (`POST /api/duet/tasks`).
+    pub async fn create_task(
+        &self,
+        prompt: &str,
+        title: Option<&str>,
+        model: Option<&str>,
+    ) -> Result<RunSummary, AgentError> {
+        let trimmed = prompt.trim();
+        if trimmed.is_empty() {
+            return Err(AgentError::PromptRequired);
+        }
+
+        let mut guard = self.inner.write().await;
+        let open_count = guard
+            .tasks
+            .values()
+            .filter(|t| t.status != RunStatus::Resolved)
+            .count();
+        if open_count >= MAX_TASKS {
+            return Err(AgentError::Conflict(format!(
+                "{MAX_TASKS} open tasks already; resolve some first."
+            )));
+        }
+
+        let derived_title = match title.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(t) => t.to_string(),
+            None => {
+                if trimmed.chars().count() <= 60 {
+                    trimmed.to_string()
+                } else {
+                    let prefix: String = trimmed.chars().take(57).collect();
+                    format!("{}…", prefix.trim_end())
+                }
+            }
+        };
+
+        let chat_model = guard.chat.model.clone();
+        let mut run = Run::new(RunKind::Task, derived_title, chat_model);
+        if let Some(m) = model.map(str::trim).filter(|s| !s.is_empty()) {
+            self.set_run_model(&mut run, m);
+        }
+        run.messages.push(json!({
+            "role": "user",
+            "content": trimmed
+        }));
+        let evt = run.add_event("user", trimmed);
+        let tid = run.id.clone();
+        let summary = run.summary();
+        let handle = self.spawn_run(RunKind::Task, tid.clone());
+        run.handle = Some(handle);
+        guard.tasks.insert(tid.clone(), run);
+        let _ = self.event_tx.send(AgentBroadcast::Event {
+            run_id: tid,
+            event: evt,
+        });
+
+        Ok(summary)
+    }
+
+    /// Get detailed task state (`GET /api/duet/tasks/{tid}`).
+    pub async fn get_task(&self, tid: &str) -> Result<RunDetail, AgentError> {
+        let guard = self.inner.read().await;
+        guard
+            .tasks
+            .get(tid)
+            .map(Run::detail)
+            .ok_or(AgentError::TaskNotFound)
+    }
+
+    /// Perform an action on a background task (`POST /api/duet/tasks/{tid}/{action}`).
+    pub async fn task_action(
+        &self,
+        tid: &str,
+        action: &str,
+        prompt: Option<&str>,
+    ) -> Result<TaskActionResponse, AgentError> {
+        let mut guard = self.inner.write().await;
+        match action {
+            "reply" => {
+                let trimmed = prompt.map(str::trim).unwrap_or("");
+                if trimmed.is_empty() {
+                    return Err(AgentError::PromptRequired);
+                }
+                let run = guard.tasks.get_mut(tid).ok_or(AgentError::TaskNotFound)?;
+                if run.is_busy() {
+                    return Err(AgentError::Conflict("The task is still working.".to_string()));
+                }
+                run.messages.push(json!({
+                    "role": "user",
+                    "content": trimmed
+                }));
+                let evt = run.add_event("user", trimmed);
+                let _ = self.event_tx.send(AgentBroadcast::Event {
+                    run_id: tid.to_string(),
+                    event: evt,
+                });
+                let handle = self.spawn_run(RunKind::Task, tid.to_string());
+                run.handle = Some(handle);
+                Ok(TaskActionResponse {
+                    ok: true,
+                    task: Some(run.summary()),
+                })
+            }
+            "retry" => {
+                let run = guard.tasks.get_mut(tid).ok_or(AgentError::TaskNotFound)?;
+                if run.is_busy() {
+                    return Err(AgentError::Conflict("The task is still working.".to_string()));
+                }
+                let first = run
+                    .messages
+                    .iter()
+                    .find(|m| {
+                        m.get("role").and_then(|r| r.as_str()) == Some("user")
+                            && m.get("content").is_some_and(Value::is_string)
+                    })
+                    .cloned();
+                run.messages = first.into_iter().collect();
+                run.reset_bridge();
+                let evt = run.add_event("system", "Trying again from the start.");
+                let _ = self.event_tx.send(AgentBroadcast::Event {
+                    run_id: tid.to_string(),
+                    event: evt,
+                });
+                let handle = self.spawn_run(RunKind::Task, tid.to_string());
+                run.handle = Some(handle);
+                Ok(TaskActionResponse {
+                    ok: true,
+                    task: Some(run.summary()),
+                })
+            }
+            "stop" => {
+                let run = guard.tasks.get_mut(tid).ok_or(AgentError::TaskNotFound)?;
+                Self::stop_run(run);
+                Ok(TaskActionResponse {
+                    ok: true,
+                    task: Some(run.summary()),
+                })
+            }
+            "resolve" => {
+                let run = guard.tasks.get_mut(tid).ok_or(AgentError::TaskNotFound)?;
+                Self::stop_run(run);
+                run.status = RunStatus::Resolved;
+                run.updated = unix_now();
+                let _ = self.event_tx.send(AgentBroadcast::StatusChanged {
+                    run_id: tid.to_string(),
+                    status: RunStatus::Resolved,
+                });
+                Ok(TaskActionResponse {
+                    ok: true,
+                    task: Some(run.summary()),
+                })
+            }
+            "delete" => {
+                if let Some(mut run) = guard.tasks.remove(tid) {
+                    Self::stop_run(&mut run);
+                    let _ = self.event_tx.send(AgentBroadcast::TaskDeleted {
+                        run_id: tid.to_string(),
+                    });
+                    Ok(TaskActionResponse {
+                        ok: true,
+                        task: None,
+                    })
+                } else {
+                    Err(AgentError::TaskNotFound)
+                }
+            }
+            _ => Err(AgentError::UnknownAction),
+        }
+    }
+
+    fn set_run_model(&self, run: &mut Run, model: &str) {
+        if model != run.model && self.available_models.iter().any(|m| m.id == model) {
+            run.model = model.to_string();
+            run.reset_bridge();
+        }
+    }
+
+    fn stop_run(run: &mut Run) {
+        run.cancel_requested = true;
+        if let Some(ref handle) = run.handle {
+            if !handle.is_finished() {
+                handle.abort();
+            }
+        }
+    }
+
+    fn spawn_run(&self, kind: RunKind, run_id: String) -> JoinHandle<()> {
+        let agent = self.clone();
+        tokio::spawn(async move {
+            agent.run_agent_loop(kind, &run_id).await;
+        })
+    }
+
+    async fn emit_event(&self, kind: RunKind, run_id: &str, evt_kind: &str, text: impl Into<String>) {
+        let mut guard = self.inner.write().await;
+        let run = match kind {
+            RunKind::Chat => Some(&mut guard.chat),
+            RunKind::Task => guard.tasks.get_mut(run_id),
+        };
+        if let Some(r) = run {
+            let evt = r.add_event(evt_kind, text);
+            let _ = self.event_tx.send(AgentBroadcast::Event {
+                run_id: run_id.to_string(),
+                event: evt,
+            });
+        }
+    }
+
+    async fn set_status(&self, kind: RunKind, run_id: &str, status: RunStatus) {
+        let mut guard = self.inner.write().await;
+        let run = match kind {
+            RunKind::Chat => Some(&mut guard.chat),
+            RunKind::Task => guard.tasks.get_mut(run_id),
+        };
+        if let Some(r) = run {
+            r.status = status;
+            r.updated = unix_now();
+            let _ = self.event_tx.send(AgentBroadcast::StatusChanged {
+                run_id: run_id.to_string(),
+                status,
+            });
+        }
+    }
+
+    async fn is_cancelled(&self, kind: RunKind, run_id: &str) -> bool {
+        let guard = self.inner.read().await;
+        let run = match kind {
+            RunKind::Chat => Some(&guard.chat),
+            RunKind::Task => guard.tasks.get(run_id),
+        };
+        run.is_none_or(|r| r.cancel_requested)
+    }
+
+    async fn wait_if_human_holds(&self, kind: RunKind, run_id: &str) -> bool {
+        if !(self.human_holds)() {
+            return false;
+        }
+        self.set_status(kind, run_id, RunStatus::PausedHuman).await;
+        self.emit_event(
+            kind,
+            run_id,
+            "system",
+            "Paused: you have control. Hand back when you are ready.",
+        )
+        .await;
+
+        while (self.human_holds)() {
+            if self.is_cancelled(kind, run_id).await {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+
+        self.set_status(kind, run_id, RunStatus::Running).await;
+        self.emit_event(kind, run_id, "system", "Control handed back. Resuming.")
+            .await;
+        false
+    }
+
+    async fn run_agent_loop(&self, kind: RunKind, run_id: &str) {
+        {
+            let mut guard = self.inner.write().await;
+            let run = match kind {
+                RunKind::Chat => Some(&mut guard.chat),
+                RunKind::Task => guard.tasks.get_mut(run_id),
+            };
+            if let Some(r) = run {
+                r.cancel_requested = false;
+                r.suggestions.clear();
+            } else {
+                return;
+            }
+        }
+
+        if self.desktop_lock.try_lock().is_err() {
+            let waiting_status = match kind {
+                RunKind::Chat => RunStatus::Waiting,
+                RunKind::Task => RunStatus::Queued,
+            };
+            self.set_status(kind, run_id, waiting_status).await;
+            let wait_msg = {
+                let guard = self.inner.read().await;
+                match guard.holder_title.as_deref() {
+                    Some(t) if !t.is_empty() => format!("Waiting for the desktop ({t} is using it)."),
+                    Some(_) => "Waiting for the desktop (the chat is using it).".to_string(),
+                    None => "Waiting for the desktop.".to_string(),
+                }
+            };
+            self.emit_event(kind, run_id, "system", wait_msg).await;
+        }
+
+        let _desktop_guard = self.desktop_lock.lock().await;
+        {
+            let mut guard = self.inner.write().await;
+            let title = match kind {
+                RunKind::Chat => Some("Chat".to_string()),
+                RunKind::Task => guard.tasks.get(run_id).map(|r| r.title.clone()),
+            };
+            guard.holder_id = Some(run_id.to_string());
+            guard.holder_title = title;
+        }
+        self.set_status(kind, run_id, RunStatus::Running).await;
+
+        let mut last_reply = String::new();
+        let mut asked = false;
+
+        let loop_result: Result<(), AgentError> = async {
+            let mut mcp = McpClient::connect(&self.config.cua_command).await?;
+            let first_user_msg = {
+                let guard = self.inner.read().await;
+                let run = match kind {
+                    RunKind::Chat => Some(&guard.chat),
+                    RunKind::Task => guard.tasks.get(run_id),
+                };
+                run.and_then(|r| {
+                    r.messages
+                        .iter()
+                        .find(|m| {
+                            m.get("role").and_then(|v| v.as_str()) == Some("user")
+                                && m.get("content").is_some_and(Value::is_string)
+                        })
+                        .cloned()
+                })
+            };
+
+            let mut turn_in_phase = 0usize;
+            let mut total_turns = 0usize;
+            let mut finished_cleanly = false;
+
+            while turn_in_phase < MAX_TURNS && total_turns < MAX_TOTAL_TURNS {
+                turn_in_phase += 1;
+                total_turns += 1;
+
+                if self.is_cancelled(kind, run_id).await
+                    || self.wait_if_human_holds(kind, run_id).await
+                {
+                    self.emit_event(kind, run_id, "system", "Stopped.").await;
+                    finished_cleanly = true;
+                    break;
+                }
+
+                let (model, mut sys_prompt, mut messages, conv_id, sent_count) = {
+                    let guard = self.inner.read().await;
+                    let run = match kind {
+                        RunKind::Chat => guard.chat.clone_for_turn(),
+                        RunKind::Task => guard
+                            .tasks
+                            .get(run_id)
+                            .map(Run::clone_for_turn)
+                            .ok_or(AgentError::TaskNotFound)?,
+                    };
+                    run
+                };
+                let vault_idx = self.vault.summary_for_prompt();
+                if !vault_idx.is_empty() {
+                    sys_prompt.push_str("\n\nVault entries available (call vault_get(query) when you need credentials, card details, or context):\n");
+                    sys_prompt.push_str(&vault_idx);
+                }
+                let conn_idx = self.connections.summary_for_prompt();
+                if !conn_idx.is_empty() {
+                    sys_prompt.push_str("\n\nEnabled Connections & MCP servers (call mcp_call(server, tool, arguments) for MCP tools):\n");
+                    sys_prompt.push_str(&conn_idx);
+                }
+                let mem_idx = self.memory.summary_for_prompt(20);
+                if !mem_idx.is_empty() {
+                    sys_prompt.push_str("\n\nLearned lessons & preferences from past runs:\n");
+                    sys_prompt.push_str(&mem_idx);
+                }
+
+                let llm_out = self
+                    .call_llm(&model, &sys_prompt, &mut messages, conv_id.as_deref(), sent_count)
+                    .await?;
+
+                // Sync any bridge conversation updates or pruned screenshots back
+                {
+                    let mut guard = self.inner.write().await;
+                    let run = match kind {
+                        RunKind::Chat => Some(&mut guard.chat),
+                        RunKind::Task => guard.tasks.get_mut(run_id),
+                    };
+                    if let Some(r) = run {
+                        r.messages = messages;
+                        if let Some(new_cid) = llm_out.new_conversation_id {
+                            r.bridge_conversation_id = Some(new_cid);
+                        }
+                        if let Some(new_sent) = llm_out.new_sent_count {
+                            r.bridge_sent_count = new_sent;
+                        }
+                    }
+                }
+
+                let mut content = llm_out.content;
+                let tool_calls = llm_out.tool_calls;
+                let mut sugg = llm_out.suggestions;
+
+                if !content.is_empty() && tool_calls.is_empty() {
+                    let (clean, parsed) = split_suggestions(&content);
+                    content = clean;
+                    if sugg.is_empty() {
+                        sugg = parsed;
+                    }
+                }
+
+                let mut assistant_msg = json!({
+                    "role": "assistant",
+                    "content": content
+                });
+                if !tool_calls.is_empty() {
+                    assistant_msg["tool_calls"] = Value::Array(tool_calls.clone());
+                }
+
+                {
+                    let mut guard = self.inner.write().await;
+                    let run = match kind {
+                        RunKind::Chat => Some(&mut guard.chat),
+                        RunKind::Task => guard.tasks.get_mut(run_id),
+                    };
+                    if let Some(r) = run {
+                        r.messages.push(assistant_msg);
+                    }
+                }
+
+                if tool_calls.is_empty() {
+                    if !content.is_empty() {
+                        self.emit_event(kind, run_id, "assistant", &content).await;
+                        last_reply = content;
+                    }
+                    let mut guard = self.inner.write().await;
+                    let run = match kind {
+                        RunKind::Chat => Some(&mut guard.chat),
+                        RunKind::Task => guard.tasks.get_mut(run_id),
+                    };
+                    if let Some(r) = run {
+                        r.suggestions = sugg;
+                    }
+                    finished_cleanly = true;
+                    break;
+                }
+
+                if !content.is_empty() {
+                    self.emit_event(kind, run_id, "thought", &content).await;
+                }
+
+                for tc in tool_calls {
+                    if self.is_cancelled(kind, run_id).await {
+                        break;
+                    }
+                    let tc_id = tc.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                    let func = tc.get("function").unwrap_or(&Value::Null);
+                    let tname = func.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                    let targs_str = func
+                        .get("arguments")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("{}");
+                    let targs: Value = serde_json::from_str(targs_str).unwrap_or_else(|_| json!({}));
+
+                    self.emit_event(kind, run_id, "tool", format!("{tname}({targs})"))
+                        .await;
+
+                    if tname == "ask_human" {
+                        asked = true;
+                    }
+
+                    if tname == "checkpoint" {
+                        let summary = targs
+                            .get("summary")
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("Completed milestone.")
+                            .to_string();
+                        self.emit_event(kind, run_id, "system", format!("Checkpoint: {summary}"))
+                            .await;
+                        turn_in_phase = 0;
+
+                        let mut compacted = Vec::new();
+                        if let Some(ref first) = first_user_msg {
+                            compacted.push(first.clone());
+                        }
+                        compacted.push(json!({
+                            "role": "user",
+                            "content": format!(
+                                "Checkpoint completed: {summary} — Continue with the next part of the job until finished. Call get_desktop_state to see the current screen."
+                            )
+                        }));
+                        let mut guard = self.inner.write().await;
+                        let run = match kind {
+                            RunKind::Chat => Some(&mut guard.chat),
+                            RunKind::Task => guard.tasks.get_mut(run_id),
+                        };
+                        if let Some(r) = run {
+                            r.reset_bridge();
+                            r.messages = compacted;
+                        }
+                        break;
+                    }
+
+                    let result_blocks = match self
+                        .execute_tool(kind, run_id, &mut mcp, tname, &targs)
+                        .await
+                    {
+                        Ok(blocks) => blocks,
+                        Err(exc) => {
+                            self.emit_event(kind, run_id, "error", format!("{tname} error: {exc}"))
+                                .await;
+                            vec![json!({
+                                "type": "text",
+                                "text": format!("Tool error: {exc}")
+                            })]
+                        }
+                    };
+
+                    let text_parts: Vec<&str> = result_blocks
+                        .iter()
+                        .filter(|b| b.get("type").and_then(|t| t.as_str()) == Some("text"))
+                        .filter_map(|b| b.get("text").and_then(|t| t.as_str()))
+                        .collect();
+                    let img_parts: Vec<Value> = result_blocks
+                        .iter()
+                        .filter(|b| b.get("type").and_then(|t| t.as_str()) == Some("image_url"))
+                        .cloned()
+                        .collect();
+
+                    let tool_content = if !text_parts.is_empty() {
+                        text_parts.join("\n")
+                    } else if !img_parts.is_empty() {
+                        "Screenshot captured.".to_string()
+                    } else {
+                        "ok".to_string()
+                    };
+
+                    let mut guard = self.inner.write().await;
+                    let run = match kind {
+                        RunKind::Chat => Some(&mut guard.chat),
+                        RunKind::Task => guard.tasks.get_mut(run_id),
+                    };
+                    if let Some(r) = run {
+                        r.messages.push(json!({
+                            "role": "tool",
+                            "tool_call_id": tc_id,
+                            "content": tool_content
+                        }));
+                        if !img_parts.is_empty() {
+                            let mut content_arr = vec![json!({
+                                "type": "text",
+                                "text": "Current VM screen (1280x800):"
+                            })];
+                            content_arr.extend(img_parts);
+                            r.messages.push(json!({
+                                "role": "user",
+                                "content": content_arr
+                            }));
+                        }
+                    }
+                }
+            }
+
+            if !finished_cleanly {
+                self.emit_event(
+                    kind,
+                    run_id,
+                    "system",
+                    format!("Reached {total_turns} steps ({MAX_TURNS} since last checkpoint); send a follow-up to continue."),
+                )
+                .await;
+            }
+            Ok(())
+        }
+        .await;
+
+        {
+            let mut guard = self.inner.write().await;
+            if guard.holder_id.as_deref() == Some(run_id) {
+                guard.holder_id = None;
+                guard.holder_title = None;
+            }
+            let run = match kind {
+                RunKind::Chat => Some(&mut guard.chat),
+                RunKind::Task => guard.tasks.get_mut(run_id),
+            };
+            if let Some(r) = run {
+                match loop_result {
+                    Ok(()) => {
+                        if kind == RunKind::Chat {
+                            r.status = RunStatus::Idle;
+                        } else if r.cancel_requested {
+                            r.status = RunStatus::Failed;
+                            r.result = "Stopped.".to_string();
+                        } else {
+                            if !last_reply.is_empty() {
+                                r.result = last_reply;
+                            }
+                            let needs = r.result.trim_end().ends_with('?')
+                                || (asked && r.result.is_empty());
+                            r.status = if needs {
+                                RunStatus::NeedsInput
+                            } else {
+                                RunStatus::Ready
+                            };
+                        }
+                    }
+                    Err(err) => {
+                        let msg = err.to_string();
+                        warn!("duet_agent run {run_id} failed: {msg}");
+                        r.status = if kind == RunKind::Chat {
+                            RunStatus::Error
+                        } else {
+                            RunStatus::Failed
+                        };
+                        r.result = msg.clone();
+                        let evt = r.add_event("error", msg);
+                        let _ = self.event_tx.send(AgentBroadcast::Event {
+                            run_id: run_id.to_string(),
+                            event: evt,
+                        });
+                    }
+                }
+                r.updated = unix_now();
+                let _ = self.event_tx.send(AgentBroadcast::StatusChanged {
+                    run_id: run_id.to_string(),
+                    status: r.status,
+                });
+            }
+        }
+    }
+
+    async fn call_llm(
+        &self,
+        model: &str,
+        sys_prompt: &str,
+        messages: &mut Vec<Value>,
+        conv_id: Option<&str>,
+        sent_count: usize,
+    ) -> Result<LlmTurnOutput, AgentError> {
+        let brain = model.split(':').next().unwrap_or("");
+        if brain == "agy" || brain == "freebuff" || brain == "claude" || brain == "jcode" {
+            return self
+                .call_bridge(brain, model, sys_prompt, messages, conv_id, sent_count)
+                .await;
+        }
+
+        prune_old_screenshots(messages, 2);
+        let mut full_messages = Vec::with_capacity(messages.len() + 1);
+        full_messages.push(json!({
+            "role": "system",
+            "content": sys_prompt
+        }));
+        full_messages.extend(messages.iter().cloned());
+
+        let payload = json!({
+            "model": model,
+            "messages": full_messages,
+            "tools": tools_schema(),
+            "tool_choice": "auto",
+            "max_tokens": 1024,
+            "temperature": 0.2,
+            "chat_template_kwargs": { "enable_thinking": false }
+        });
+
+        let resp = self
+            .http
+            .post(&self.config.llm_url)
+            .json(&payload)
+            .timeout(Duration::from_secs(300))
+            .send()
+            .await?;
+
+        let status = resp.status();
+        let text = resp.text().await?;
+        if !status.is_success() {
+            return Err(AgentError::Bridge(format!(
+                "LLM HTTP {}: {}",
+                status.as_u16(),
+                truncate_chars(&text, 400)
+            )));
+        }
+
+        let data: Value = serde_json::from_str(&text)?;
+        let msg = data
+            .get("choices")
+            .and_then(|c| c.as_array())
+            .and_then(|a| a.first())
+            .and_then(|c| c.get("message"))
+            .unwrap_or(&Value::Null);
+
+        let content = msg
+            .get("content")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let tool_calls = msg
+            .get("tool_calls")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let suggestions = data
+            .get("suggestions")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|s| s.as_str().map(|x| x.trim().to_string()))
+                    .filter(|s| !s.is_empty())
+                    .take(3)
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        Ok(LlmTurnOutput {
+            content,
+            tool_calls,
+            suggestions,
+            new_conversation_id: None,
+            new_sent_count: None,
+        })
+    }
+
+    async fn call_bridge(
+        &self,
+        brain: &str,
+        model: &str,
+        sys_prompt: &str,
+        messages: &[Value],
+        conv_id: Option<&str>,
+        sent_count: usize,
+    ) -> Result<LlmTurnOutput, AgentError> {
+        let sub_model = model.split_once(':').map(|(_, s)| s).unwrap_or("");
+        let url = match brain {
+            "agy" => &self.config.agy_url,
+            "freebuff" => &self.config.freebuff_url,
+            "claude" => &self.config.claude_url,
+            "jcode" => &self.config.jcode_url,
+            _ => {
+                return Err(AgentError::Bridge(format!("Unknown bridge brain: {brain}")));
+            }
+        };
+
+        let is_new = conv_id.is_none();
+        let new_msgs = if is_new || sent_count > messages.len() {
+            messages
+        } else {
+            &messages[sent_count..]
+        };
+
+        let (body_text, screenshot_b64) = format_msgs_for_bridge(new_msgs);
+        let shape = "Return a JSON object with `thought` (brief reasoning), `tool_calls` (list of {name, arguments} to run next, or [] if done), `content` (your final reply when tool_calls is empty) and `suggestions` (when finished: two or three short replies the user is likely to send next, else []).";
+
+        let prompt = if is_new {
+            format!(
+                "{sys_prompt}\n\n\
+                 Available Duet VM tools (return these in JSON `tool_calls`, NOT your built-in browser/shell tools):\n\
+                 {}\n\n\
+                 IMPORTANT:\n\
+                 - Do NOT use your own browser, terminal, web search or file-editing tools to act on the VM; the VM is only reachable through the tool_calls you return.\n\
+                 - Only open files when I give you a screenshot PNG path.\n\
+                 - {shape}\n\n{body_text}",
+                format_tools_for_bridge()
+            )
+        } else {
+            format!("{body_text}\n\n{shape}")
+        };
+
+        let mut payload = json!({
+            "prompt": prompt,
+            "model": sub_model,
+            "conversation_id": conv_id,
+            "json_schema": agy_response_schema(),
+        });
+        if let Some(b64) = screenshot_b64 {
+            payload["screenshot_b64"] = Value::String(b64);
+        }
+
+        let resp = self
+            .http
+            .post(url)
+            .json(&payload)
+            .timeout(Duration::from_secs(600))
+            .send()
+            .await?;
+
+        let status = resp.status();
+        let text = resp.text().await?;
+        if !status.is_success() {
+            return Err(AgentError::Bridge(format!(
+                "{brain} bridge HTTP {}: {}",
+                status.as_u16(),
+                truncate_chars(&text, 400)
+            )));
+        }
+
+        let data: Value = serde_json::from_str(&text)?;
+        let new_conversation_id = data
+            .get("conversation_id")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+
+        let out = if let Some(obj) = data.get("structured_output").filter(|v| v.is_object()) {
+            obj.clone()
+        } else {
+            let raw = data
+                .get("response")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            serde_json::from_str::<Value>(raw).unwrap_or_else(|_| {
+                json!({
+                    "thought": "",
+                    "content": raw,
+                    "tool_calls": []
+                })
+            })
+        };
+
+        let thought = out
+            .get("thought")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let content = out
+            .get("content")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+
+        let now_ms = (unix_now() * 1000.0) as u64;
+        let mut tool_calls = Vec::new();
+        if let Some(arr) = out.get("tool_calls").and_then(|v| v.as_array()) {
+            for (i, tc) in arr.iter().enumerate() {
+                let Some(tname) = tc.get("name").and_then(|v| v.as_str()).filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+                let args = tc
+                    .get("arguments")
+                    .filter(|v| v.is_object())
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                tool_calls.push(json!({
+                    "id": format!("{brain}_{now_ms}_{i}"),
+                    "type": "function",
+                    "function": {
+                        "name": tname,
+                        "arguments": serde_json::to_string(&args).unwrap_or_else(|_| "{}".to_string())
+                    }
+                }));
+            }
+        }
+
+        let final_content = if !tool_calls.is_empty() {
+            thought
+        } else if !content.is_empty() {
+            content
+        } else if !thought.is_empty() {
+            thought
+        } else {
+            "Done.".to_string()
+        };
+
+        let suggestions = out
+            .get("suggestions")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|s| s.as_str().map(|x| x.trim().to_string()))
+                    .filter(|s| !s.is_empty())
+                    .take(3)
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        Ok(LlmTurnOutput {
+            content: final_content,
+            tool_calls,
+            suggestions,
+            new_conversation_id,
+            new_sent_count: Some(messages.len()),
+        })
+    }
+
+    async fn execute_tool(
+        &self,
+        kind: RunKind,
+        run_id: &str,
+        mcp: &mut dyn McpCaller,
+        name: &str,
+        args: &Value,
+    ) -> Result<Vec<Value>, AgentError> {
+        if name == "remember_lesson" {
+            let category = args
+                .get("category")
+                .and_then(|v| v.as_str())
+                .unwrap_or("workflow")
+                .to_string();
+            let subject = args
+                .get("subject")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let lesson = args
+                .get("lesson")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let text = match self.memory.remember(LessonInput {
+                category,
+                subject,
+                lesson,
+            }) {
+                Ok(saved) => format!("Saved lesson [{}]: {}", saved.id, saved.lesson),
+                Err(e) => format!("Failed to save lesson: {e}"),
+            };
+            return Ok(vec![json!({ "type": "text", "text": text })]);
+        }
+        if name == "recall_lessons" {
+            let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
+            let matches = self.memory.recall(query);
+            let text = if matches.is_empty() {
+                "No matching lessons found.".to_string()
+            } else {
+                serde_json::to_string_pretty(&matches).unwrap_or_else(|_| "[]".to_string())
+            };
+            return Ok(vec![json!({ "type": "text", "text": text })]);
+        }
+        if name == "mcp_call" {
+            let server = args.get("server").and_then(|v| v.as_str()).unwrap_or("");
+            let tool = args.get("tool").and_then(|v| v.as_str()).unwrap_or("");
+            let tool_args = args.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            let Some(entry) = self.connections.find_enabled_mcp(server) else {
+                return Ok(vec![json!({
+                    "type": "text",
+                    "text": format!("No enabled MCP server matching '{server}'.")
+                })]);
+            };
+            if entry.kind != ConnectionKind::Mcp || entry.transport != McpTransport::Stdio {
+                return Ok(vec![json!({
+                    "type": "text",
+                    "text": format!("MCP server '{}' uses HTTP transport; use run_python or curl if needed.", entry.name)
+                })]);
+            }
+            let mut cmd = vec![entry.command.clone()];
+            cmd.extend(entry.args.iter().cloned());
+            let mut client = match McpClient::connect(&cmd).await {
+                Ok(c) => c,
+                Err(e) => {
+                    return Ok(vec![json!({
+                        "type": "text",
+                        "text": format!("Failed to connect to MCP '{}': {e}", entry.name)
+                    })]);
+                }
+            };
+            let res = if tool == "list_tools" {
+                client.request("tools/list", json!({})).await
+            } else {
+                client
+                    .request(
+                        "tools/call",
+                        json!({ "name": tool, "arguments": tool_args }),
+                    )
+                    .await
+            };
+            drop(client);
+            let text = match res {
+                Ok(v) => serde_json::to_string_pretty(&v).unwrap_or_else(|_| v.to_string()),
+                Err(e) => format!("MCP error: {e}"),
+            };
+            return Ok(vec![json!({ "type": "text", "text": text })]);
+        }
+        if name == "vault_get" {
+            let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
+            let matches = self.vault.find_for_agent(query);
+            let text = if matches.is_empty() {
+                "No matching vault entry found.".to_string()
+            } else {
+                serde_json::to_string_pretty(&matches).unwrap_or_else(|_| "[]".to_string())
+            };
+            return Ok(vec![json!({ "type": "text", "text": text })]);
+        }
+        if name == "run_python" {
+            let code = args.get("code").and_then(|v| v.as_str()).unwrap_or("");
+            if code.trim().is_empty() {
+                return Ok(vec![json!({ "type": "text", "text": "Error: empty code" })]);
+            }
+            let child = Command::new(&self.config.python)
+                .arg("-c")
+                .arg(code)
+                .current_dir(&self.config.work_dir)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()?;
+
+            let output = match tokio::time::timeout(Duration::from_secs(15), child.wait_with_output())
+                .await
+            {
+                Ok(res) => res?,
+                Err(_) => {
+                    return Ok(vec![json!({
+                        "type": "text",
+                        "text": "Error: Python execution timed out after 15s."
+                    })]);
+                }
+            };
+
+            let out = truncate_chars(&String::from_utf8_lossy(&output.stdout), 8000)
+                .trim()
+                .to_string();
+            let err = truncate_chars(&String::from_utf8_lossy(&output.stderr), 4000)
+                .trim()
+                .to_string();
+            let mut combined = out;
+            if !err.is_empty() {
+                if !combined.is_empty() {
+                    combined.push_str("\nSTDERR:\n");
+                } else {
+                    combined.push_str("STDERR:\n");
+                }
+                combined.push_str(&err);
+            }
+            let text = if combined.trim().is_empty() {
+                format!(
+                    "(exited {} with no output)",
+                    output.status.code().unwrap_or(-1)
+                )
+            } else {
+                combined.trim().to_string()
+            };
+            return Ok(vec![json!({ "type": "text", "text": text })]);
+        }
+
+        if name == "wait" {
+            let raw_secs = args.get("seconds").and_then(|v| v.as_f64()).unwrap_or(2.0);
+            let secs = raw_secs.clamp(0.5, 10.0);
+            tokio::time::sleep(Duration::from_secs_f64(secs)).await;
+            return Ok(vec![json!({
+                "type": "text",
+                "text": format!("Waited {secs}s.")
+            })]);
+        }
+
+        if name == "ask_human" {
+            let msg = args
+                .get("message")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Please take over to finish this step, then hand back.");
+            self.set_status(kind, run_id, RunStatus::PausedHuman).await;
+            self.emit_event(kind, run_id, "ask", msg).await;
+
+            while !(self.human_holds)() {
+                if self.is_cancelled(kind, run_id).await {
+                    return Ok(vec![json!({ "type": "text", "text": "Cancelled by user." })]);
+                }
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            while (self.human_holds)() {
+                if self.is_cancelled(kind, run_id).await {
+                    return Ok(vec![json!({ "type": "text", "text": "Cancelled by user." })]);
+                }
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            self.set_status(kind, run_id, RunStatus::Running).await;
+            self.emit_event(kind, run_id, "system", "Control handed back. Continuing.")
+                .await;
+            return Ok(vec![json!({
+                "type": "text",
+                "text": "The person finished the step and handed back control. Call get_desktop_state to see the updated screen."
+            })]);
+        }
+
+        if self.wait_if_human_holds(kind, run_id).await {
+            return Ok(vec![json!({ "type": "text", "text": "Cancelled by user." })]);
+        }
+
+        let mut mcp_args = args.as_object().cloned().unwrap_or_default();
+        if matches!(
+            name,
+            "click" | "double_click" | "right_click" | "type_text" | "press_key" | "hotkey" | "scroll"
+        ) {
+            mcp_args
+                .entry("delivery_mode")
+                .or_insert_with(|| Value::String("foreground".to_string()));
+            mcp_args
+                .entry("scope")
+                .or_insert_with(|| Value::String("desktop".to_string()));
+        }
+
+        if name == "type_text" {
+            if let (Some(x), Some(y)) = (mcp_args.remove("x"), mcp_args.remove("y")) {
+                let _ = mcp
+                    .call_tool(
+                        "click",
+                        json!({
+                            "x": x,
+                            "y": y,
+                            "delivery_mode": "foreground",
+                            "scope": "desktop"
+                        }),
+                    )
+                    .await?;
+            }
+        }
+
+        let final_args = if name == "get_desktop_state" {
+            json!({})
+        } else {
+            Value::Object(mcp_args)
+        };
+
+        let res = mcp.call_tool(name, final_args).await?;
+        let mut out = Vec::with_capacity(res.len());
+        for item in res {
+            match item {
+                McpContent::Image { mime_type, data } => {
+                    out.push(json!({
+                        "type": "image_url",
+                        "image_url": {
+                            "url": format!("data:{mime_type};base64,{data}")
+                        }
+                    }));
+                }
+                McpContent::Text(text) => {
+                    out.push(json!({ "type": "text", "text": text }));
+                }
+            }
+        }
+        if out.is_empty() {
+            out.push(json!({ "type": "text", "text": "ok" }));
+        }
+        Ok(out)
+    }
+}
+
+impl Run {
+    fn clone_for_turn(&self) -> (String, String, Vec<Value>, Option<String>, usize) {
+        (
+            self.model.clone(),
+            self.system_prompt(),
+            self.messages.clone(),
+            self.bridge_conversation_id.clone(),
+            self.bridge_sent_count,
+        )
+    }
+}
+
+struct LlmTurnOutput {
+    content: String,
+    tool_calls: Vec<Value>,
+    suggestions: Vec<String>,
+    new_conversation_id: Option<String>,
+    new_sent_count: Option<usize>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn test_split_suggestions() {
+        let (clean, sugg) = split_suggestions("Here is the answer.\nSuggestions: Try again | Open settings | Help");
+        assert_eq!(clean, "Here is the answer.");
+        assert_eq!(sugg, vec!["Try again", "Open settings", "Help"]);
+
+        let (clean2, sugg2) = split_suggestions("Done!\n**Suggestions**: \"Yes\" | 'No' | `Maybe` | Extra");
+        assert_eq!(clean2, "Done!");
+        assert_eq!(sugg2, vec!["Yes", "No", "Maybe"]);
+
+        let (clean3, sugg3) = split_suggestions("Just a normal reply.");
+        assert_eq!(clean3, "Just a normal reply.");
+        assert!(sugg3.is_empty());
+    }
+
+    #[test]
+    fn test_prune_old_screenshots() {
+        let mut msgs = vec![
+            json!({"role": "user", "content": [{"type": "text", "text": "1"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAA"}}]}),
+            json!({"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,BBB"}}]}),
+            json!({"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,CCC"}}]}),
+        ];
+        prune_old_screenshots(&mut msgs, 2);
+        assert_eq!(msgs[0]["content"][1]["type"], "text");
+        assert_eq!(msgs[0]["content"][1]["text"], "[earlier screenshot omitted]");
+        assert_eq!(msgs[1]["content"][0]["type"], "image_url");
+        assert_eq!(msgs[2]["content"][0]["type"], "image_url");
+    }
+
+    #[test]
+    fn test_format_msgs_for_bridge() {
+        let msgs = vec![
+            json!({"role": "user", "content": "Open Chrome"}),
+            json!({"role": "assistant", "content": "Opening"}),
+            json!({"role": "tool", "tool_call_id": "c1", "content": "ok"}),
+            json!({"role": "user", "content": [
+                {"type": "text", "text": "Screen:"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
+            ]}),
+        ];
+        let (text, b64) = format_msgs_for_bridge(&msgs);
+        assert_eq!(b64.as_deref(), Some("AAAA"));
+        assert!(text.contains("User: Open Chrome"));
+        assert!(text.contains("Assistant: Opening"));
+        assert!(text.contains("Tool result (c1): ok"));
+        assert!(text.contains("{SCREENSHOT_PATH}"));
+    }
+
+    #[test]
+    fn test_models_and_schemas() {
+        let brains = vec!["local".to_string(), "agy".to_string()];
+        let models = available_models(&brains, "MyModel");
+        assert_eq!(models.len(), 4);
+        assert_eq!(models[0].id, "MyModel");
+        assert_eq!(default_model("", &models, "MyModel"), "MyModel");
+
+        let tools = tools_schema();
+        let arr = tools.as_array().unwrap();
+        assert_eq!(arr.len(), 15);
+        let names: Vec<&str> = arr
+            .iter()
+            .map(|t| t["function"]["name"].as_str().unwrap())
+            .collect();
+        assert!(names.contains(&"get_desktop_state"));
+        assert!(names.contains(&"checkpoint"));
+        assert!(names.contains(&"ask_human"));
+        assert!(names.contains(&"vault_get"));
+        assert!(names.contains(&"mcp_call"));
+        assert!(names.contains(&"remember_lesson"));
+        assert!(names.contains(&"recall_lessons"));
+
+        let claude_models = available_models(&["claude".to_string()], "MyModel");
+        assert_eq!(claude_models.len(), 3);
+        assert_eq!(claude_models[0].id, "claude:sonnet");
+    }
+
+    struct MockMcp {
+        calls: Vec<(String, Value)>,
+    }
+
+    impl McpCaller for MockMcp {
+        fn call_tool<'a>(
+            &'a mut self,
+            name: &'a str,
+            arguments: Value,
+        ) -> Pin<Box<dyn Future<Output = Result<Vec<McpContent>, AgentError>> + Send + 'a>> {
+            Box::pin(async move {
+                self.calls.push((name.to_string(), arguments));
+                if name == "get_desktop_state" {
+                    Ok(vec![McpContent::Image {
+                        mime_type: "image/png".to_string(),
+                        data: "iVBOR".to_string(),
+                    }])
+                } else {
+                    Ok(vec![McpContent::Text("done".to_string())])
+                }
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn test_execute_tool_type_text_clicks_first_and_screenshot() {
+        let holds = Arc::new(AtomicBool::new(false));
+        let holds_c = holds.clone();
+        let agent = DuetAgent::new(
+            AgentConfig::default(),
+            Arc::new(move || holds_c.load(Ordering::Relaxed)),
+        );
+        let mut mcp = MockMcp { calls: Vec::new() };
+
+        let res = agent
+            .execute_tool(
+                RunKind::Chat,
+                "chat",
+                &mut mcp,
+                "type_text",
+                &json!({"text": "hi", "x": 100, "y": 200}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(mcp.calls.len(), 2);
+        assert_eq!(mcp.calls[0].0, "click");
+        assert_eq!(mcp.calls[0].1["x"], 100);
+        assert_eq!(mcp.calls[1].0, "type_text");
+        assert_eq!(mcp.calls[1].1["delivery_mode"], "foreground");
+        assert_eq!(res[0]["text"], "done");
+
+        let shot = agent
+            .execute_tool(
+                RunKind::Chat,
+                "chat",
+                &mut mcp,
+                "get_desktop_state",
+                &json!({"unused": 1}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(shot[0]["type"], "image_url");
+        assert_eq!(shot[0]["image_url"]["url"], "data:image/png;base64,iVBOR");
+    }
+
+    #[tokio::test]
+    async fn test_execute_tool_run_python() {
+        let agent = DuetAgent::new(AgentConfig::default(), Arc::new(|| false));
+        let mut mcp = MockMcp { calls: Vec::new() };
+        let res = agent
+            .execute_tool(
+                RunKind::Chat,
+                "chat",
+                &mut mcp,
+                "run_python",
+                &json!({"code": "print(6 * 7)"}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res[0]["text"], "42");
+    }
+
+    #[tokio::test]
+    async fn test_task_queue_state_and_actions() {
+        let agent = DuetAgent::new(AgentConfig::default(), Arc::new(|| false));
+
+        // Empty prompt rejected
+        assert!(matches!(
+            agent.create_task("   ", None, None).await,
+            Err(AgentError::PromptRequired)
+        ));
+
+        // Create task -> immediately queued/running
+        let summary = agent
+            .create_task("Check my email and summarize", None, None)
+            .await
+            .unwrap();
+        assert!(summary.id.starts_with('t'));
+
+        // Detail works
+        let detail = agent.get_task(&summary.id).await.unwrap();
+        assert_eq!(detail.summary.id, summary.id);
+        assert!(!detail.events.is_empty());
+
+        // Resolve & delete
+        let resolved = agent
+            .task_action(&summary.id, "resolve", None)
+            .await
+            .unwrap();
+        assert_eq!(resolved.task.unwrap().status, RunStatus::Resolved);
+
+        let deleted = agent
+            .task_action(&summary.id, "delete", None)
+            .await
+            .unwrap();
+        assert!(deleted.task.is_none());
+        assert!(matches!(
+            agent.get_task(&summary.id).await,
+            Err(AgentError::TaskNotFound)
+        ));
+    }
+}

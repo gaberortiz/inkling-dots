@@ -14,7 +14,7 @@ REPO=$(cd "$(dirname "$0")" && pwd)
 CONF_DIR=$HOME/.config/inkling-duet
 ENV_FILE=$CONF_DIR/duet.env
 STATE=$HOME/.local/share/inkling-duet
-VENV=$REPO/.venv
+BIN_DIR=$REPO/target/release
 BACKEND='' BRAINS='' BIND='' CODE='' ACTION=install
 
 say()  { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
@@ -44,7 +44,8 @@ env_set() {
 
 set_password() {
   say "Set the viewer login (username duet)"
-  "$VENV/bin/python" "$REPO/app/desktop_viewer_auth.py" "$STATE/viewer-auth.json" duet
+  [ -x "$BIN_DIR/inkling-duet" ] || die "Build first with: cargo build --release"
+  "$BIN_DIR/inkling-duet" --set-password "$STATE/viewer-auth.json" --user duet
 }
 
 need_systemd() {
@@ -67,7 +68,7 @@ doctor() {
   local port=${DUET_BIND_PORT:-8815}
   echo "Inkling Duet doctor"
   check "config $ENV_FILE" "test -f $ENV_FILE" "run ./install.sh"
-  check "python env" "$VENV/bin/python -c 'import aiohttp, mcp'" "run ./install.sh"
+  check "inkling-duet binary" "test -x $BIN_DIR/inkling-duet" "run ./install.sh"
   check "noVNC" "test -f $REPO/app/static/novnc/core/rfb.js" "run ./install.sh"
   check "viewer service" "systemctl is-active inkling-duet" "sudo journalctl -u inkling-duet -n 50"
   check "viewer answers on :$port" "curl -fsS http://127.0.0.1:$port/health" "sudo journalctl -u inkling-duet -n 50"
@@ -101,7 +102,7 @@ Group=$(id -gn)
 EnvironmentFile=$ENV_FILE
 Environment=HOME=$HOME
 Environment=PATH=$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin
-WorkingDirectory=$REPO/app
+WorkingDirectory=$REPO
 ExecStart=$3
 Restart=on-failure
 RestartSec=3
@@ -131,7 +132,7 @@ install() {
   is_wsl && say "Running inside WSL2: Windows reaches this at http://localhost:8815"
 
   say "Installing system packages"
-  local pkgs=(python3 python3-venv curl ca-certificates tmux git openssh-client)
+  local pkgs=(curl ca-certificates tmux git openssh-client build-essential pkg-config)
   case ,$BRAINS, in *,freebuff,*) command -v npm >/dev/null || pkgs+=(nodejs npm) ;; esac
   if [ "$BACKEND" = docker ]; then
     command -v docker >/dev/null || pkgs+=(docker.io)
@@ -142,11 +143,16 @@ install() {
   sudo apt-get update -qq
   sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${pkgs[@]}"
 
-  say "Python environment"
-  python3 -m venv "$VENV"
-  "$VENV/bin/pip" install -q --upgrade pip
-  "$VENV/bin/pip" install -q -r "$REPO/requirements.txt"
-  [ -f "$REPO/app/static/novnc/core/rfb.js" ] || "$VENV/bin/python" "$REPO/app/fetch_novnc.py"
+  export PATH="$HOME/.cargo/bin:$PATH"
+  if ! command -v cargo >/dev/null; then
+    say "Installing Rust toolchain"
+    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+    export PATH="$HOME/.cargo/bin:$PATH"
+  fi
+
+  say "Building Rust binaries"
+  cargo build --release --manifest-path "$REPO/Cargo.toml"
+  [ -f "$REPO/app/static/novnc/core/rfb.js" ] || (cd "$REPO" && "$BIN_DIR/fetch-novnc")
 
   mkdir -p "$STATE" "$CONF_DIR"; chmod 700 "$STATE"
   [ -f "$ENV_FILE" ] || install -m 600 "$REPO/.env.example" "$ENV_FILE"
@@ -154,7 +160,6 @@ install() {
   env_set DUET_BRAINS "$BRAINS"
   env_set DUET_BIND_HOST "$BIND"
   env_set DUET_STATE_DIR "$STATE"
-  env_set DUET_PYTHON "$VENV/bin/python"
 
   if [ "$BACKEND" = docker ]; then
     say "Building the desktop container (first build downloads ~1.5 GB)"
@@ -179,24 +184,24 @@ install() {
       say "Installing Freebuff"
       npm install -g --prefix "$HOME/.local" freebuff
     fi
-    write_unit duet-freebuff-bridge "Freebuff (DeepSeek) brain bridge for Inkling Duet" "$VENV/bin/python $REPO/bridges/duet-freebuff-bridge.py"
+    write_unit duet-freebuff-bridge "Freebuff (DeepSeek) brain bridge for Inkling Duet" "$BIN_DIR/duet-freebuff-bridge"
     ;; esac
   case ,$BRAINS, in *,agy,*)
     command -v agy >/dev/null || warn "agy (Antigravity CLI) is not on PATH; the agy brain will error until it is installed and signed in."
-    write_unit duet-agy-bridge "Antigravity CLI brain bridge for Inkling Duet" "$VENV/bin/python $REPO/bridges/duet-agy-bridge.py"
+    write_unit duet-agy-bridge "Antigravity CLI brain bridge for Inkling Duet" "$BIN_DIR/duet-agy-bridge"
     ;; esac
   [ -n "$CODE" ] || CODE=$( [ -n "$(env_get DUET_CODE_URL)" ] && echo 1 )
   if [ -n "$CODE" ]; then
     env_set DUET_CODE_URL http://127.0.0.1:8829
     grep -q '^CODE_ROOTS=' "$ENV_FILE" || env_set CODE_ROOTS "$HOME/Projects"
     mkdir -p "$HOME/Projects"
-    write_unit duet-code-bridge "Remote coding sessions for Inkling Duet" "$VENV/bin/python $REPO/bridges/duet-code-bridge.py"
+    write_unit duet-code-bridge "Remote coding sessions for Inkling Duet" "$BIN_DIR/duet-code-bridge"
     warn "Coding sessions are on: anyone who can sign in to the viewer can run agent CLIs in $(env_get CODE_ROOTS)."
   fi
   if [ "$BIND" != 127.0.0.1 ] && [ "$BIND" != localhost ] && [ ! -f "$STATE/viewer-auth.json" ]; then
     set_password
   fi
-  write_unit inkling-duet "Inkling Duet viewer and agent" "$VENV/bin/python $REPO/app/server.py"
+  write_unit inkling-duet "Inkling Duet viewer and agent" "$BIN_DIR/inkling-duet"
   sudo systemctl daemon-reload
   for u in inkling-duet duet-freebuff-bridge duet-agy-bridge duet-code-bridge; do
     [ -f "/etc/systemd/system/$u.service" ] && sudo systemctl enable --now "$u" && sudo systemctl restart "$u"

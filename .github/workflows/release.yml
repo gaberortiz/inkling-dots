@@ -34,9 +34,27 @@ jobs:
           tar -C dist -czf "$name.tar.gz" target
           sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
           echo "name=$name" >> "$GITHUB_OUTPUT"
+      - name: package windows (WSL2)
+        id: win
+        # windows/install.ps1 copies this folder into WSL and install.sh uses the prebuilt
+        # Linux binaries in target/release, so the bundle is the source tree plus those binaries.
+        run: |
+          win="inkling-duet-${GITHUB_REF_NAME}-windows-wsl"
+          mkdir -p "wsl/$win"
+          git archive HEAD | tar -x -C "wsl/$win"
+          cp -r dist/target "wsl/$win/"
+          (cd wsl && zip -qr "../$win.zip" "$win")
+          sha256sum "$win.zip" > "$win.zip.sha256"
+          echo "name=$win" >> "$GITHUB_OUTPUT"
       - name: publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --generate-notes --verify-tag \
-            "${{ steps.pkg.outputs.name }}.tar.gz" "${{ steps.pkg.outputs.name }}.tar.gz.sha256"
+          files=("${{ steps.pkg.outputs.name }}.tar.gz" "${{ steps.pkg.outputs.name }}.tar.gz.sha256"
+                 "${{ steps.win.outputs.name }}.zip" "${{ steps.win.outputs.name }}.zip.sha256")
+          # A release made by hand for this tag gets the files attached instead of failing the run.
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber "${files[@]}"
+          else
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --generate-notes --verify-tag "${files[@]}"
+          fi

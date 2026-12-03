@@ -59,11 +59,41 @@ function setTabs(tabs, active) {
   }
 }
 
+// ---------- Theme: auto (system), light, dark ----------
+const themeBtn = $('#theme-btn');
+const THEME_LABEL = { auto: 'Theme: follows your system', light: 'Theme: light', dark: 'Theme: dark' };
+function applyTheme(mode) {
+  if (mode === 'light' || mode === 'dark') document.documentElement.dataset.theme = mode;
+  else delete document.documentElement.dataset.theme;
+  themeBtn.dataset.mode = mode;
+  themeBtn.title = THEME_LABEL[mode]; themeBtn.setAttribute('aria-label', THEME_LABEL[mode]);
+}
+let themeMode = 'auto';
+try { themeMode = localStorage.getItem('duet-theme') || 'auto'; } catch {}
+applyTheme(themeMode);
+themeBtn.onclick = () => {
+  themeMode = { auto: 'light', light: 'dark', dark: 'auto' }[themeMode] || 'auto';
+  try { localStorage.setItem('duet-theme', themeMode); } catch {}
+  applyTheme(themeMode);
+  toast(THEME_LABEL[themeMode]);
+};
+
 // ---------- Chat ----------
 const feed = $('#duet-feed'), input = $('#duet-input'), sendBtn = $('#duet-send'), stopBtn = $('#duet-stop');
 const clearBtn = $('#duet-clear'), model = $('#duet-model'), status = $('#duet-status'), chipsBox = $('#duet-chips');
 const bgBtn = $('#duet-bg'), deskNote = $('#desk-note'), panel = $('#duet-panel'), toggle = $('#duet-toggle');
 let chat = null, lastKey = '', modelsLoaded = false, modelDirty = false, background = false;
+// Focus mode: per-item context resets. Remembered per browser; sent with every message and task.
+const focusBtn = $('#duet-focus');
+let focus = false;
+try { focus = localStorage.getItem('duet-focus') === '1'; } catch {}
+focusBtn.setAttribute('aria-pressed', String(focus));
+focusBtn.onclick = () => {
+  focus = !focus;
+  focusBtn.setAttribute('aria-pressed', String(focus));
+  try { localStorage.setItem('duet-focus', focus ? '1' : '0'); } catch {}
+  toast(focus ? 'Focus on: memory resets after each item.' : 'Focus off.');
+};
 
 const STATUS_TEXT = { idle: 'idle', waiting: 'waiting for desktop', running: 'working', paused_human: 'waiting for you', error: 'error' };
 
@@ -75,12 +105,12 @@ async function sendChat(text) {
   sendBtn.disabled = true;
   try {
     if (background) {
-      await api('/api/duet/tasks', { method: 'POST', body: { prompt, model: model.value } });
+      await api('/api/duet/tasks', { method: 'POST', body: { prompt, model: model.value, focus } });
       toast('Queued as a background task.');
       background = false; bgBtn.setAttribute('aria-pressed', 'false');
       refreshTasks();
     } else {
-      await api('/api/duet/send', { method: 'POST', body: { prompt, model: model.value } });
+      await api('/api/duet/send', { method: 'POST', body: { prompt, model: model.value, focus } });
       modelDirty = false;
     }
     if (text == null) input.value = '';
@@ -151,7 +181,7 @@ model.onchange = () => { modelDirty = true; lastKey = ''; refreshChat(); };
 bgBtn.onclick = () => {
   background = !background;
   bgBtn.setAttribute('aria-pressed', String(background));
-  input.placeholder = background ? 'Describe a task to run in the background…' : 'Book the 9:40 train, fill in the form, compare these three pages…';
+  input.placeholder = background ? 'New background task' : 'New message';
   sendBtn.disabled = false;
   input.focus();
 };
@@ -239,17 +269,19 @@ $('#task-new').onsubmit = async (e) => {
   e.preventDefault();
   const box = $('#task-input'), prompt = box.value.trim();
   if (!prompt) return;
-  try { await api('/api/duet/tasks', { method: 'POST', body: { prompt, model: model.value } }); box.value = ''; refreshTasks(); }
+  try { await api('/api/duet/tasks', { method: 'POST', body: { prompt, model: model.value, focus } }); box.value = ''; refreshTasks(); }
   catch (err) { toast(err.message); }
 };
 
 const chatTabs = [[$('#tab-chat'), $('#chat-pane')], [$('#tab-tasks'), $('#tasks-pane')], [$('#tab-vault'), $('#vault-pane')], [$('#tab-memory'), $('#memory-pane')], [$('#tab-connections'), $('#connections-pane')], [$('#tab-setup'), $('#setup-pane')]];
+// The rail stays visible when the chat panel is hidden; picking a view brings the panel back.
+for (const [btn] of chatTabs) btn.addEventListener('click', () => { if (panel.hidden) { panel.hidden = false; toggle.setAttribute('aria-expanded', 'true'); } });
 $('#tab-chat').onclick = () => { setTabs(chatTabs, $('#tab-chat')); lastKey = ''; refreshChat(); };
 $('#tab-tasks').onclick = () => { setTabs(chatTabs, $('#tab-tasks')); refreshTasks(); };
 $('#tab-vault').onclick = () => { setTabs(chatTabs, $('#tab-vault')); refreshVault(); };
 $('#tab-memory').onclick = () => { setTabs(chatTabs, $('#tab-memory')); refreshMemory(); };
 $('#tab-connections').onclick = () => { setTabs(chatTabs, $('#tab-connections')); refreshConnections(); };
-$('#tab-setup').onclick = () => { setTabs(chatTabs, $('#tab-setup')); refreshSetup(); };
+$('#tab-setup').onclick = () => { setTabs(chatTabs, $('#tab-setup')); refreshSetup(); refreshUsage(); };
 
 // ---------- Setup Wizard ----------
 const setupChecks = $('#setup-checks'), setupLoginOut = $('#setup-login-out');
@@ -717,6 +749,62 @@ setInterval(refreshTasks, 2000);
 setInterval(refreshCodeTerm, 1000);
 setInterval(() => { if (!codeView.hidden) refreshCodeList(); }, 5000);
 refreshChat();
+
+// ---------- Usage: plan limits and limit warnings per brain ----------
+const usageStrip = $('#usage-strip'), usageList = $('#usage-list');
+let usageData = null;
+const brainOf = (id) => (id && id.includes(':')) ? id.split(':')[0] : 'local';
+function sinceText(ts) {
+  const m = Math.max(0, Math.round((Date.now() / 1000 - ts) / 60));
+  return m < 60 ? `${m}m ago` : `${Math.round(m / 60)}h ago`;
+}
+function resetText(iso) {
+  if (!iso) return '';
+  const d = new Date(iso); if (isNaN(d)) return '';
+  const sameDay = d.toDateString() === new Date().toDateString();
+  return 'resets ' + (sameDay ? d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : d.toLocaleDateString([], { weekday: 'short', hour: 'numeric' }));
+}
+function usageBar(b) {
+  const pct = Math.round(b.used_pct);
+  const row = el('div', 'ubar' + (pct >= 90 ? ' full' : pct >= 70 ? ' warn' : ''));
+  row.title = `${b.label}: ${pct}% used${b.resets_at ? ', ' + resetText(b.resets_at) : ''}`;
+  const track = el('div', 'ubar-track'); const fill = el('div', 'ubar-fill'); fill.style.width = pct + '%'; track.append(fill);
+  track.setAttribute('role', 'meter'); track.setAttribute('aria-valuemin', '0'); track.setAttribute('aria-valuemax', '100'); track.setAttribute('aria-valuenow', String(pct)); track.setAttribute('aria-label', b.label + ' usage');
+  row.append(el('span', 'ubar-label', b.label), track, el('span', 'ubar-val', `${pct}%${b.resets_at ? ' · ' + resetText(b.resets_at) : ''}`));
+  return row;
+}
+const recentLimit = (u) => u.last_limit_at && (Date.now() / 1000 - u.last_limit_at) < 6 * 3600;
+function renderUsage() {
+  if (!usageData) return;
+  const brains = usageData.brains || [];
+  // Strip: the selected brain only.
+  const cur = brains.find((u) => u.brain === brainOf(model.value));
+  usageStrip.innerHTML = '';
+  if (cur) {
+    if (recentLimit(cur)) usageStrip.append(el('span', 'limit-pill', `Limit hit ${sinceText(cur.last_limit_at)}`));
+    for (const b of (cur.bars || []).slice(0, 2)) usageStrip.append(usageBar(b));
+    if (!(cur.bars || []).length && cur.brain !== 'local') usageStrip.append(el('span', null, `${cur.turns_today} turns today`));
+  }
+  usageStrip.hidden = !usageStrip.childElementCount;
+  // Setup: every brain.
+  usageList.innerHTML = '';
+  for (const u of brains) {
+    const card = el('div', 'usage-card');
+    const head = el('div', 'usage-head');
+    head.append(el('span', 'usage-name', u.label + (u.plan ? ` · ${u.plan}` : '')), el('span', 'usage-meta', `${u.turns_today} turns today`));
+    card.append(head);
+    if (recentLimit(u)) card.append(el('span', 'limit-pill', `Limit hit ${sinceText(u.last_limit_at)}: ${u.last_limit || ''}`.slice(0, 160)));
+    for (const b of u.bars || []) card.append(usageBar(b));
+    if (u.note) card.append(el('p', 'usage-note', u.note));
+    usageList.append(card);
+  }
+}
+async function refreshUsage() {
+  try { usageData = await api('/api/duet/usage'); renderUsage(); } catch {}
+}
+model.addEventListener('change', renderUsage);
+refreshUsage();
+setInterval(refreshUsage, 60000);
 
 // ---------- Visual Walkthrough & First-Run Onboarding ----------
 const tourOverlay = $('#tour-overlay'), tourSpot = $('#tour-spotlight'), tourCard = $('#tour-card');

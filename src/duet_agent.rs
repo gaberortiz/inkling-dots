@@ -47,6 +47,15 @@ You are Inkling Duet, an autonomous desktop & workflow assistant controlling Chr
 - Use run_python for exact math, parsing, or data processing. Be concise.
 - When replying without tool calls, you may end with one last line `Suggestions: first | second | third`: 2-3 short replies the user is likely to send next.";
 
+pub const FOCUS_PROMPT: &str = "\
+FOCUS MODE is on: the job is a series of similar items (quiz questions, form pages, list rows, cards).
+- Handle ONE item at a time. As soon as an item is done (answer submitted, row entered, page saved), immediately call checkpoint(summary) before touching the next one.
+- The summary is one short line naming the item and its outcome, e.g. `Q4: picked B (mitochondria), next question showing`.
+- Each checkpoint wipes your context; you keep only the original request and the progress list, so put anything you will need later into the summary.";
+
+/// Most recent checkpoint summaries kept in the progress list sent back after each reset.
+pub const MAX_PROGRESS_LINES: usize = 40;
+
 pub const TASK_PROMPT: &str = "\
 This is a background task: nobody is watching the chat. Work it through to completion autonomously.
 Verify your final state on screen, save any reusable lesson with remember_lesson, and only pause via ask_human for 2FA, CAPTCHA, missing credentials, or an explicit user decision.";
@@ -619,6 +628,12 @@ pub struct Run {
     pub bridge_conversation_id: Option<String>,
     pub bridge_sent_count: usize,
     pub suggestions: Vec<String>,
+    /// Focus mode: checkpoint after every item so context resets per item.
+    #[serde(default)]
+    pub focus: bool,
+    /// One line per checkpoint, carried into the context after every reset.
+    #[serde(default)]
+    pub progress: Vec<String>,
     pub result: String,
     pub created: f64,
     pub updated: f64,
@@ -645,6 +660,8 @@ impl Run {
             bridge_conversation_id: None,
             bridge_sent_count: 0,
             suggestions: Vec::new(),
+            focus: false,
+            progress: Vec::new(),
             result: String::new(),
             created: now,
             updated: now,
@@ -702,10 +719,24 @@ impl Run {
     }
 
     pub fn system_prompt(&self) -> String {
+        let mut prompt = SYSTEM_PROMPT.to_string();
         if self.kind == RunKind::Task {
-            format!("{SYSTEM_PROMPT}\n\n{TASK_PROMPT}")
-        } else {
-            SYSTEM_PROMPT.to_string()
+            prompt.push_str("\n\n");
+            prompt.push_str(TASK_PROMPT);
+        }
+        if self.focus {
+            prompt.push_str("\n\n");
+            prompt.push_str(FOCUS_PROMPT);
+        }
+        prompt
+    }
+
+    /// Record a checkpoint summary, keeping only the most recent lines.
+    pub fn push_progress(&mut self, summary: &str) {
+        self.progress.push(summary.to_string());
+        if self.progress.len() > MAX_PROGRESS_LINES {
+            let drop = self.progress.len() - MAX_PROGRESS_LINES;
+            self.progress.drain(0..drop);
         }
     }
 }
@@ -752,6 +783,53 @@ pub fn split_suggestions(text: &str) -> (String, Vec<String>) {
 }
 
 /// Replace `image_url` blocks with placeholders in all but the last `keep_last` image messages.
+const CHECKPOINT_PREFIX: &str = "Checkpoint completed";
+
+/// True for a plain-text user message the human wrote (not a screenshot or checkpoint note).
+fn is_human_text(m: &Value) -> bool {
+    m.get("role").and_then(|v| v.as_str()) == Some("user")
+        && m
+            .get("content")
+            .and_then(|v| v.as_str())
+            .is_some_and(|c| !c.starts_with(CHECKPOINT_PREFIX))
+}
+
+/// The messages that define the current job and must survive a checkpoint reset.
+/// Chat: the latest human message (older chat turns are unrelated requests).
+/// Task: the original task prompt plus the latest human reply, if any.
+pub fn goal_messages(kind: RunKind, messages: &[Value]) -> Vec<Value> {
+    let last = messages.iter().rev().find(|m| is_human_text(m));
+    let mut goals = Vec::new();
+    if kind == RunKind::Task {
+        if let Some(first) = messages.iter().find(|m| is_human_text(m)) {
+            goals.push(first.clone());
+        }
+    }
+    if let Some(last) = last {
+        if goals.first() != Some(last) {
+            goals.push(last.clone());
+        }
+    }
+    goals
+}
+
+/// Context after a checkpoint: the goal messages plus one note listing all progress so far.
+pub fn compact_after_checkpoint(goals: &[Value], progress: &[String]) -> Vec<Value> {
+    let mut compacted = goals.to_vec();
+    let list = progress
+        .iter()
+        .map(|p| format!("- {p}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    compacted.push(json!({
+        "role": "user",
+        "content": format!(
+            "{CHECKPOINT_PREFIX}. Progress so far:\n{list}\n\nContinue with the next part of the job until finished. Call get_desktop_state to see the current screen."
+        )
+    }));
+    compacted
+}
+
 pub fn prune_old_screenshots(messages: &mut [Value], keep_last: usize) {
     let img_indices: Vec<usize> = messages
         .iter()
@@ -1118,6 +1196,37 @@ impl McpCaller for McpClient {
     }
 }
 
+/// Per-brain usage Duet observes itself: turns sent today and the last limit the brain reported.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct BrainUsage {
+    pub turns_today: u32,
+    /// Local day (days since the Unix epoch, UTC) the counter belongs to.
+    #[serde(skip)]
+    pub day: i64,
+    pub last_limit_at: Option<f64>,
+    pub last_limit: Option<String>,
+}
+
+/// True when an error text looks like a rate, usage or session limit rather than a normal failure.
+pub fn is_limit_error(text: &str) -> bool {
+    let t = text.to_ascii_lowercase();
+    [
+        "429", "rate limit", "rate_limit", "ratelimit", "usage limit", "quota", "limit reached",
+        "limit exceeded", "too many requests", "out of credits", "insufficient credits",
+        "session has ended", "session ended", "session over", "resets at", "overloaded",
+    ]
+    .iter()
+    .any(|needle| t.contains(needle))
+}
+
+/// Brain family of a model id: `claude:sonnet` -> `claude`, a bare id -> `local`.
+pub fn brain_of(model: &str) -> String {
+    match model.split_once(':') {
+        Some((b, _)) if !b.is_empty() => b.to_string(),
+        _ => "local".to_string(),
+    }
+}
+
 /// Shared mutable state inside `DuetAgent`.
 struct AgentInner {
     chat: Run,
@@ -1141,6 +1250,7 @@ pub struct DuetAgent {
     memory: Arc<MemoryStore>,
     tasks_file: PathBuf,
     chat_file: Option<PathBuf>,
+    usage: Arc<std::sync::Mutex<HashMap<String, BrainUsage>>>,
 }
 
 fn load_tasks_from_disk(path: &PathBuf) -> HashMap<String, Run> {
@@ -1248,6 +1358,7 @@ impl DuetAgent {
             memory,
             tasks_file,
             chat_file,
+            usage: Arc::new(std::sync::Mutex::new(HashMap::new())),
         }
     }
 
@@ -1309,6 +1420,7 @@ impl DuetAgent {
         &self,
         prompt: &str,
         model: Option<&str>,
+        focus: Option<bool>,
     ) -> Result<SendChatResponse, AgentError> {
         let trimmed = prompt.trim();
         if trimmed.is_empty() {
@@ -1325,6 +1437,11 @@ impl DuetAgent {
         if let Some(m) = model.map(str::trim).filter(|s| !s.is_empty()) {
             self.set_run_model(&mut guard.chat, m);
         }
+        if let Some(f) = focus {
+            guard.chat.focus = f;
+        }
+        // A new message is a new job; earlier progress lines belong to the last one.
+        guard.chat.progress.clear();
 
         guard.chat.messages.push(json!({
             "role": "user",
@@ -1345,6 +1462,89 @@ impl DuetAgent {
             status: guard.chat.status,
             model: guard.chat.model.clone(),
         })
+    }
+
+    /// Count a turn for the model's brain, and remember it if the brain reported a limit.
+    fn note_usage(&self, model: &str, error: Option<String>) {
+        let today = (unix_now() / 86_400.0).floor() as i64;
+        let Ok(mut map) = self.usage.lock() else { return };
+        let entry = map.entry(brain_of(model)).or_default();
+        if entry.day != today {
+            entry.day = today;
+            entry.turns_today = 0;
+        }
+        match error {
+            None => entry.turns_today += 1,
+            Some(e) if is_limit_error(&e) => {
+                entry.last_limit_at = Some(unix_now());
+                entry.last_limit = Some(truncate_chars(&e, 240));
+            }
+            Some(_) => {}
+        }
+    }
+
+    /// Usage per brain (`GET /api/duet/usage`): Duet's own counters, plus real plan limits
+    /// for brains whose bridge publishes them (Claude Plan: 5-hour and weekly windows).
+    pub async fn usage(&self) -> Value {
+        let mut brains: Vec<String> = Vec::new();
+        for m in &self.available_models {
+            let b = brain_of(&m.id);
+            if !brains.contains(&b) {
+                brains.push(b);
+            }
+        }
+        let observed = self.usage.lock().map(|m| m.clone()).unwrap_or_default();
+        let today = (unix_now() / 86_400.0).floor() as i64;
+        let mut out = Vec::new();
+        for b in brains {
+            let mut seen = observed.get(&b).cloned().unwrap_or_default();
+            if seen.day != today {
+                seen.turns_today = 0;
+            }
+            let label = match b.as_str() {
+                "claude" => "Claude Plan",
+                "freebuff" => "Freebuff",
+                "agy" => "Antigravity",
+                "jcode" => "J-Code",
+                "local" => "Local model",
+                other => other,
+            };
+            let mut entry = json!({
+                "brain": b,
+                "label": label,
+                "turns_today": seen.turns_today,
+                "last_limit_at": seen.last_limit_at,
+                "last_limit": seen.last_limit,
+                "bars": [],
+                "note": Value::Null,
+            });
+            let bridge = match b.as_str() {
+                "claude" => Some(&self.config.claude_url),
+                _ => None,
+            };
+            if let Some(turn_url) = bridge {
+                let url = format!("{}/usage", turn_url.trim_end_matches("/turn").trim_end_matches('/'));
+                match self.http.get(&url).timeout(Duration::from_secs(12)).send().await {
+                    Ok(resp) => match resp.json::<Value>().await {
+                        Ok(v) if v.get("ok").and_then(Value::as_bool) == Some(true) => {
+                            entry["bars"] = v.get("bars").cloned().unwrap_or_else(|| json!([]));
+                            entry["plan"] = v.get("plan").cloned().unwrap_or(Value::Null);
+                        }
+                        Ok(v) => {
+                            entry["note"] = v.get("error").cloned().unwrap_or_else(|| json!("The bridge did not report usage."));
+                        }
+                        Err(_) => entry["note"] = json!("This bridge version does not report usage yet."),
+                    },
+                    Err(_) => entry["note"] = json!("Bridge not reachable."),
+                }
+            } else if b == "local" {
+                entry["note"] = json!("Runs on your own hardware: no usage limit.");
+            } else {
+                entry["note"] = json!("This service does not publish its limits; Duet shows turns sent today and flags the moment it reports a limit.");
+            }
+            out.push(entry);
+        }
+        json!({ "brains": out })
     }
 
     /// Stop the active chat run (`POST /api/duet/stop`).
@@ -1376,6 +1576,7 @@ impl DuetAgent {
         guard.chat.messages.clear();
         guard.chat.events.clear();
         guard.chat.suggestions.clear();
+        guard.chat.progress.clear();
         guard.chat.reset_bridge();
         guard.chat.status = RunStatus::Idle;
         self.save_chat(&guard.chat);
@@ -1391,6 +1592,7 @@ impl DuetAgent {
         prompt: &str,
         title: Option<&str>,
         model: Option<&str>,
+        focus: bool,
     ) -> Result<RunSummary, AgentError> {
         let trimmed = prompt.trim();
         if trimmed.is_empty() {
@@ -1423,6 +1625,7 @@ impl DuetAgent {
 
         let chat_model = guard.chat.model.clone();
         let mut run = Run::new(RunKind::Task, derived_title, chat_model);
+        run.focus = focus;
         if let Some(m) = model.map(str::trim).filter(|s| !s.is_empty()) {
             self.set_run_model(&mut run, m);
         }
@@ -1782,21 +1985,13 @@ impl DuetAgent {
 
         let loop_result: Result<(), AgentError> = async {
             let mut mcp = McpClient::connect(&self.config.cua_command).await?;
-            let first_user_msg = {
+            let goal_msgs = {
                 let guard = self.inner.read().await;
                 let run = match kind {
                     RunKind::Chat => Some(&guard.chat),
                     RunKind::Task => guard.tasks.get(run_id),
                 };
-                run.and_then(|r| {
-                    r.messages
-                        .iter()
-                        .find(|m| {
-                            m.get("role").and_then(|v| v.as_str()) == Some("user")
-                                && m.get("content").is_some_and(Value::is_string)
-                        })
-                        .cloned()
-                })
+                run.map(|r| goal_messages(kind, &r.messages)).unwrap_or_default()
             };
 
             let mut turn_in_phase = 0usize;
@@ -1843,9 +2038,11 @@ impl DuetAgent {
                     sys_prompt.push_str(&mem_idx);
                 }
 
-                let llm_out = self
+                let llm_res = self
                     .call_llm(&model, &sys_prompt, &mut messages, conv_id.as_deref(), sent_count)
-                    .await?;
+                    .await;
+                self.note_usage(&model, llm_res.as_ref().err().map(|e| e.to_string()));
+                let llm_out = llm_res?;
 
                 // Sync any bridge conversation updates or pruned screenshots back
                 {
@@ -1948,24 +2145,15 @@ impl DuetAgent {
                             .await;
                         turn_in_phase = 0;
 
-                        let mut compacted = Vec::new();
-                        if let Some(ref first) = first_user_msg {
-                            compacted.push(first.clone());
-                        }
-                        compacted.push(json!({
-                            "role": "user",
-                            "content": format!(
-                                "Checkpoint completed: {summary} — Continue with the next part of the job until finished. Call get_desktop_state to see the current screen."
-                            )
-                        }));
                         let mut guard = self.inner.write().await;
                         let run = match kind {
                             RunKind::Chat => Some(&mut guard.chat),
                             RunKind::Task => guard.tasks.get_mut(run_id),
                         };
                         if let Some(r) = run {
+                            r.push_progress(&summary);
+                            r.messages = compact_after_checkpoint(&goal_msgs, &r.progress);
                             r.reset_bridge();
-                            r.messages = compacted;
                         }
                         break;
                     }
@@ -2649,6 +2837,65 @@ mod tests {
     }
 
     #[test]
+    fn limit_errors_are_recognised() {
+        assert!(is_limit_error("Bridge HTTP 429: Too Many Requests"));
+        assert!(is_limit_error("Claude usage limit reached, resets at 4pm"));
+        assert!(is_limit_error("Freebuff session has ended. Start a new session"));
+        assert!(!is_limit_error("connection refused"));
+        assert_eq!(brain_of("claude:sonnet"), "claude");
+        assert_eq!(brain_of("Inkling-2-Mini-Uncensored"), "local");
+    }
+
+    #[test]
+    fn focus_reset_keeps_latest_chat_request_and_all_progress() {
+        let msgs = vec![
+            json!({"role": "user", "content": "old unrelated request"}),
+            json!({"role": "assistant", "content": "done"}),
+            json!({"role": "user", "content": "Do the 10-question quiz"}),
+            json!({"role": "user", "content": [{"type": "text", "text": "screen"}]}),
+        ];
+        let goals = goal_messages(RunKind::Chat, &msgs);
+        assert_eq!(goals.len(), 1);
+        assert_eq!(goals[0]["content"], "Do the 10-question quiz");
+
+        let progress = vec!["Q1: B".to_string(), "Q2: D".to_string()];
+        let compacted = compact_after_checkpoint(&goals, &progress);
+        assert_eq!(compacted.len(), 2);
+        let note = compacted[1]["content"].as_str().unwrap();
+        assert!(note.contains("- Q1: B") && note.contains("- Q2: D"));
+
+        // A second reset must not mistake the checkpoint note for the request.
+        let goals_again = goal_messages(RunKind::Chat, &compacted);
+        assert_eq!(goals_again, goals);
+    }
+
+    #[test]
+    fn focus_reset_keeps_task_prompt_and_latest_reply() {
+        let msgs = vec![
+            json!({"role": "user", "content": "Fill the survey"}),
+            json!({"role": "assistant", "content": "need age"}),
+            json!({"role": "user", "content": "I am 30"}),
+        ];
+        let goals = goal_messages(RunKind::Task, &msgs);
+        assert_eq!(goals.len(), 2);
+        assert_eq!(goals[0]["content"], "Fill the survey");
+        assert_eq!(goals[1]["content"], "I am 30");
+    }
+
+    #[test]
+    fn progress_is_capped_and_focus_adds_prompt() {
+        let mut run = Run::new(RunKind::Chat, "c", "m");
+        assert!(!run.system_prompt().contains("FOCUS MODE"));
+        run.focus = true;
+        assert!(run.system_prompt().contains("FOCUS MODE"));
+        for i in 0..(MAX_PROGRESS_LINES + 5) {
+            run.push_progress(&format!("item {i}"));
+        }
+        assert_eq!(run.progress.len(), MAX_PROGRESS_LINES);
+        assert_eq!(run.progress[0], "item 5");
+    }
+
+    #[test]
     fn test_prune_old_screenshots() {
         let mut msgs = vec![
             json!({"role": "user", "content": [{"type": "text", "text": "1"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAA"}}]}),
@@ -2797,13 +3044,13 @@ mod tests {
 
         // Empty prompt rejected
         assert!(matches!(
-            agent.create_task("   ", None, None).await,
+            agent.create_task("   ", None, None, false).await,
             Err(AgentError::PromptRequired)
         ));
 
         // Create task -> immediately queued/running
         let summary = agent
-            .create_task("Check my email and summarize", None, None)
+            .create_task("Check my email and summarize", None, None, false)
             .await
             .unwrap();
         assert!(summary.id.starts_with('t'));
@@ -2884,7 +3131,7 @@ mod tests {
         };
         let agent = DuetAgent::new(cfg.clone(), Arc::new(|| false));
         let summary = agent
-            .create_task("Persistent job", Some("Persist Test"), None)
+            .create_task("Persistent job", Some("Persist Test"), None, false)
             .await
             .unwrap();
         let _ = agent.task_action(&summary.id, "stop", None).await.unwrap();

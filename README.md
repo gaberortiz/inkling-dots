@@ -17,6 +17,16 @@ doing it once on screen.
                                                 └─ jcode     J-Code lightweight harness              (duet-jcode-bridge)
 ```
 
+![Inkling Duet: chat on the left, the agent's desktop on the right](docs/screenshots/chat-light.png)
+
+<details>
+<summary>Dark mode and usage</summary>
+
+![Dark mode](docs/screenshots/chat-dark.png)
+![Usage per brain in Setup](docs/screenshots/usage.png)
+
+</details>
+
 ## What you can do
 
 - **Chat with suggestions.** Tap-to-send chips under the chat follow what is happening: *Take over* when Duet needs you,
@@ -28,6 +38,12 @@ doing it once on screen.
   the host and shows its terminal live. Type to it, press keys (Enter, Esc, Ctrl-C, arrows, Shift-Tab), and answer its prompts with
   chips (numbered menus and y/n questions are detected). Sessions keep running when you close the page. Turn it on with
   `./install.sh --code`; only folders under `CODE_ROOTS` and the CLIs in `CODE_AGENTS` are allowed.
+- **Focus mode.** For quizzes, forms and lists. Switch on **Focus** and the agent clears its memory after each
+  item, keeping only your request and a one-line progress note per item, so long runs cost far fewer tokens.
+- **Usage at a glance.** A line under the chat header shows the selected brain's usage: the Claude Plan's 5-hour
+  and weekly limits as bars, turns sent today for the others, and a red *Limit hit* flag the moment a brain reports
+  one. **Setup** lists every brain.
+- **Light and dark.** The sun/moon button in the top bar cycles Auto, Light and Dark; Auto follows your system.
 - Deep links: `/#tasks`, `/#code`.
 
 ## Install

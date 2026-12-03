@@ -3,6 +3,8 @@
 //! Endpoints:
 //! - `GET /health` -> `{"ok": true}`
 //! - `POST /turn` -> `{conversation_id, structured_output, response}`
+//! - `GET /usage` -> `{ok, plan, bars: [{label, used_pct, resets_at}]}` from the Claude Plan's
+//!   own usage endpoint, read with the sign-in the `claude` CLI already keeps.
 
 use std::{
     collections::HashMap,
@@ -30,6 +32,81 @@ use tokio::{
 use tracing::{error, info};
 
 const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
+const USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
+/// Plan windows the usage endpoint reports, in display order.
+const USAGE_WINDOWS: [(&str, &str); 4] = [
+    ("five_hour", "5-hour"),
+    ("seven_day", "Weekly"),
+    ("seven_day_opus", "Weekly Opus"),
+    ("seven_day_sonnet", "Weekly Sonnet"),
+];
+
+/// Turn the usage endpoint's response into display bars, skipping windows the plan lacks.
+fn usage_bars(v: &Value) -> Vec<Value> {
+    USAGE_WINDOWS
+        .iter()
+        .filter_map(|(key, label)| {
+            let w = v.get(*key)?;
+            let pct = w.get("utilization").and_then(Value::as_f64)?;
+            Some(json!({
+                "label": label,
+                "used_pct": pct.clamp(0.0, 100.0),
+                "resets_at": w.get("resets_at").cloned().unwrap_or(Value::Null),
+            }))
+        })
+        .collect()
+}
+
+/// `GET /usage`: the plan's 5-hour and weekly limits. Cached for a minute so the UI can poll.
+async fn handle_usage() -> Response {
+    static CACHE: std::sync::OnceLock<tokio::sync::Mutex<Option<(std::time::Instant, Value)>>> =
+        std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(|| tokio::sync::Mutex::new(None));
+    let mut guard = cache.lock().await;
+    if let Some((at, v)) = guard.as_ref() {
+        if at.elapsed() < std::time::Duration::from_secs(60) {
+            return Json(v.clone()).into_response();
+        }
+    }
+    let v = fetch_usage().await;
+    *guard = Some((std::time::Instant::now(), v.clone()));
+    Json(v).into_response()
+}
+
+async fn fetch_usage() -> Value {
+    let path = expand_tilde("~/.claude/.credentials.json");
+    let Ok(raw) = tokio::fs::read_to_string(&path).await else {
+        return json!({ "ok": false, "error": "Not signed in to Claude on this machine." });
+    };
+    let creds: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+    let oauth = creds.get("claudeAiOauth").cloned().unwrap_or(Value::Null);
+    let Some(token) = oauth.get("accessToken").and_then(Value::as_str) else {
+        return json!({ "ok": false, "error": "Not signed in to Claude on this machine." });
+    };
+    let plan = oauth.get("subscriptionType").cloned().unwrap_or(Value::Null);
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as f64)
+        .unwrap_or(0.0);
+    if oauth.get("expiresAt").and_then(Value::as_f64).is_some_and(|exp| exp < now_ms) {
+        return json!({ "ok": false, "plan": plan, "error": "Claude sign-in token expired; it renews on the next Claude turn." });
+    }
+    let resp = reqwest::Client::new()
+        .get(USAGE_URL)
+        .bearer_auth(token)
+        .header("anthropic-beta", "oauth-2025-04-20")
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await;
+    match resp {
+        Ok(r) if r.status().is_success() => match r.json::<Value>().await {
+            Ok(v) => json!({ "ok": true, "plan": plan, "bars": usage_bars(&v) }),
+            Err(_) => json!({ "ok": false, "plan": plan, "error": "Unreadable usage response." }),
+        },
+        Ok(r) => json!({ "ok": false, "plan": plan, "error": format!("Usage lookup failed (HTTP {}).", r.status().as_u16()) }),
+        Err(_) => json!({ "ok": false, "plan": plan, "error": "Usage lookup failed (network)." }),
+    }
+}
 const DEFAULT_MODEL: &str = "sonnet";
 
 #[derive(Clone, Debug)]
@@ -383,6 +460,7 @@ async fn main() {
     let app = Router::new()
         .route("/health", get(handle_health))
         .route("/turn", post(handle_turn))
+        .route("/usage", get(handle_usage))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .with_state(cfg);
 

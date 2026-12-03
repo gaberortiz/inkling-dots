@@ -1356,7 +1356,7 @@ async fn handle_setup_password(
 
 pub fn is_duet_route_allowed(method: &Method, tail: &str) -> bool {
     match *method {
-        Method::GET => tail == "state" || is_task_id_path(tail),
+        Method::GET => tail == "state" || tail == "usage" || is_task_id_path(tail),
         Method::POST => {
             matches!(tail, "send" | "stop" | "clear" | "tasks") || is_task_action_path(tail)
         }
@@ -1412,6 +1412,9 @@ async fn handle_duet_proxy(
             let st = state.agent.state().await;
             return Json(st).into_response();
         }
+        if tail == "usage" {
+            return Json(state.agent.usage().await).into_response();
+        }
         if let Some(tid) = tail.strip_prefix("tasks/") {
             return match state.agent.get_task(tid).await {
                 Ok(task) => Json(task).into_response(),
@@ -1422,8 +1425,9 @@ async fn handle_duet_proxy(
         let prompt = body_json.get("prompt").and_then(|v| v.as_str()).unwrap_or("");
         let model = body_json.get("model").and_then(|v| v.as_str());
         let title = body_json.get("title").and_then(|v| v.as_str());
+        let focus = body_json.get("focus").and_then(|v| v.as_bool());
         let (status, payload) = match tail.as_str() {
-            "send" => match state.agent.send_chat(prompt, model).await {
+            "send" => match state.agent.send_chat(prompt, model, focus).await {
                 Ok(res) => (StatusCode::OK, json!(res)),
                 Err(e) => agent_error_response(e),
             },
@@ -1435,7 +1439,7 @@ async fn handle_duet_proxy(
                 state.agent.clear_chat().await;
                 (StatusCode::OK, json!({ "ok": true }))
             }
-            "tasks" => match state.agent.create_task(prompt, title, model).await {
+            "tasks" => match state.agent.create_task(prompt, title, model, focus.unwrap_or(false)).await {
                 Ok(res) => (StatusCode::OK, json!(res)),
                 Err(e) => agent_error_response(e),
             },

@@ -107,7 +107,9 @@ Start-Sleep -Seconds 3
 
 # 4. Copy this folder in (the Linux side runs from its own disk, not /mnt/c) and install.
 Say 'Copying Inkling Duet into WSL'
-$src = (Native { & wsl.exe -d $Distro -u duet -- wslpath -a "$Repo" }).Trim()
+$repoFwd = $Repo -replace '\\', '/'
+$src = (Native { & wsl.exe -d $Distro -u duet -- wslpath -u "$repoFwd" } | Out-String).Trim()
+if (-not $src) { Die "Failed to translate Windows path '$Repo' via wslpath" }
 Invoke-Wsl duet "rm -rf ~/inkling-duet.new && cp -r '$src' ~/inkling-duet.new && rm -rf ~/inkling-duet/.venv ~/inkling-duet.new/target/debug && mkdir -p ~/inkling-duet && cp -rT ~/inkling-duet.new ~/inkling-duet && rm -rf ~/inkling-duet.new && chmod +x ~/inkling-duet/install.sh"
 Say 'Running install.sh inside WSL (this takes a while the first time)'
 Native { & wsl.exe -d $Distro -u duet -- bash -lc "cd ~/inkling-duet && ./install.sh --backend $Backend --brains $Brains" }

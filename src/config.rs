@@ -1,4 +1,4 @@
-//! Inkling Duet settings, read once from the environment (see `.env.example`).
+//! Inkling Dots settings, read once from the environment (see `.env.example`).
 //!
 //! Every value has a default that works for a single-machine install on `127.0.0.1`, which is also
 //! what WSL uses: Windows forwards localhost into the WSL VM, so the browser on Windows opens
@@ -16,7 +16,7 @@ pub const DEFAULT_BRAINS: &[&str] = &["local", "freebuff", "agy", "claude", "jco
 pub const DEFAULT_CODE_AGENTS: &str =
     "claude=claude,codex=codex,freebuff=freebuff,opencode=opencode,gemini=gemini,jcode=jcode";
 
-/// Full runtime configuration for Inkling Duet and its bridges.
+/// Full runtime configuration for Inkling Dots and its bridges.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     pub app_dir: PathBuf,
@@ -58,6 +58,8 @@ pub struct Config {
     pub code_url: String,
     pub default_brain: String,
     pub freebuff_model: String,
+    /// OpenAI-compatible cloud and router brains (`src/providers.rs`).
+    pub providers: Vec<crate::providers::Provider>,
 
     // Working directories and sockets
     pub work_dir: PathBuf,
@@ -189,6 +191,7 @@ where
     let code_url = env_or("DUET_CODE_URL", "");
     let default_brain = env_or("DUET_DEFAULT_BRAIN", "");
     let freebuff_model = env_or("FREEBUFF_MODEL", "");
+    let providers = crate::providers::load_providers(&get_env, &brains);
 
     let work_dir = PathBuf::from(env_or(
         "DUET_WORK_DIR",
@@ -248,6 +251,7 @@ where
         code_url,
         default_brain,
         freebuff_model,
+        providers,
         work_dir,
         skills_dir,
         agent_sock,

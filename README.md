@@ -1,4 +1,4 @@
-# Inkling Duet
+# Inkling Dots
 
 An AI agent with a desktop of its own. You give it a task in the chat; it works in Chrome and
 Xfce inside an isolated Linux desktop while you watch live. Take over at any moment (to sign
@@ -14,10 +14,12 @@ doing it once on screen.
                                                 ├─ freebuff  DeepSeek V4.1 Flash through Freebuff  (duet-freebuff-bridge)
                                                 ├─ agy       Gemini / Claude through Antigravity CLI (duet-agy-bridge)
                                                 ├─ claude    Claude Code CLI on your Claude plan     (duet-claude-bridge)
-                                                └─ jcode     J-Code lightweight harness              (duet-jcode-bridge)
+                                                ├─ jcode     J-Code lightweight harness              (duet-jcode-bridge)
+                                                └─ free      OpenRouter, Gemini, Groq, GitHub Models, Mistral, NVIDIA,
+                                                             FreeLLMAPI, OmniRoute, Ollama, or any OpenAI-style URL
 ```
 
-![Inkling Duet: chat on the left, the agent's desktop on the right](docs/screenshots/chat-light.png)
+![Inkling Dots: chat on the left, the agent's desktop on the right](docs/screenshots/chat-light.png)
 
 <details>
 <summary>Dark mode and usage</summary>
@@ -26,6 +28,61 @@ doing it once on screen.
 ![Usage per brain in Setup](docs/screenshots/usage.png)
 
 </details>
+
+## Get it running for free (5 minutes)
+
+You need one free API key. OpenRouter is the easiest; add more later so Dots has backups.
+
+1. **Install.** Windows: double-click `windows\install.cmd`. Linux: `./install.sh`. (Details in [Install](#install).)
+2. **Get a free key.** Sign up at [openrouter.ai](https://openrouter.ai/settings/keys) and create a key. No card needed.
+3. **Paste it in.** Open the settings file:
+   - Windows: open PowerShell, type `wsl -d InklingDuet`, press Enter, then run `nano ~/.config/inkling-duet/duet.env`
+   - Linux: `nano ~/.config/inkling-duet/duet.env`
+
+   Add these two lines, then save (Ctrl-O, Enter, Ctrl-X):
+   ```sh
+   OPENROUTER_API_KEY=sk-or-paste-yours-here
+   DUET_DEFAULT_BRAIN=free:auto
+   ```
+4. **Restart:** `sudo systemctl restart inkling-duet`
+5. **Open** <http://localhost:8815>, pick **Free · auto-switch** in the Brain menu, and give Dots a task.
+
+**Want more free options?** Add any of these keys the same way. Each one shows up in the Brain menu by
+itself, and **Free · auto-switch** uses all of them: when one hits its daily limit, the next one answers.
+
+| Key to add | Where to get it (free) | Default model |
+|---|---|---|
+| `OPENROUTER_API_KEY` | [openrouter.ai/settings/keys](https://openrouter.ai/settings/keys) | `openrouter/free` (picks a free model for you) |
+| `GEMINI_API_KEY` | [aistudio.google.com/apikey](https://aistudio.google.com/apikey) | Gemini Flash, Gemini Flash Lite |
+| `GROQ_API_KEY` | [console.groq.com/keys](https://console.groq.com/keys) | Llama 4 Scout |
+| `GITHUB_MODELS_TOKEN` | [GitHub token](https://github.com/settings/personal-access-tokens) with *Models: read* | GPT-4.1 mini, GPT-4.1 |
+| `MISTRAL_API_KEY` | [console.mistral.ai](https://console.mistral.ai/api-keys) (free *Experiment* plan) | Mistral Small |
+| `NVIDIA_API_KEY` | [build.nvidia.com](https://build.nvidia.com/settings/api-keys) | Llama 4 Maverick |
+
+The **Setup** tab lists every provider, shows which are on, and links to each sign-up page.
+`./install.sh --doctor` lists them too.
+
+### Free-model routers (one key, many providers)
+
+These open-source projects run on your machine, pool the free tiers of many providers, and switch
+between them for you. Set one up, then paste its key into `duet.env`:
+
+- **[FreeLLMAPI](https://github.com/tashfeenahmed/freellmapi)**: `curl -fsSL https://freellmapi.co/install.sh | bash`, open
+  <http://localhost:3001>, add your provider keys, copy the unified key from **Keys**, and set `FREELLMAPI_API_KEY=` to it.
+- **[OmniRoute](https://github.com/diegosouzapw/OmniRoute)**: `npm install -g omniroute`, run `omniroute`, connect providers in its
+  dashboard, create a key under **API Keys**, and set `OMNIROUTE_API_KEY=` to it.
+
+Both use the model `auto`. They rely on free tiers you sign up for yourself, so read each provider's terms.
+
+### Offline or anything else
+
+- **Ollama** (free, runs on your PC): install [Ollama](https://ollama.com/download), run `ollama pull qwen3-vl:8b`, and add
+  `ollama` to `DUET_BRAINS`, for example `DUET_BRAINS=freebuff,ollama`.
+- **Any other OpenAI-style server** (LiteLLM, LM Studio, vLLM, another router): set `DUET_CUSTOM_URL` to its
+  `.../v1/chat/completions` address, `DUET_CUSTOM_MODELS` to its model names, and `DUET_CUSTOM_API_KEY` if it needs one.
+- **Change a provider's models:** `DUET_<NAME>_MODELS=model-a,model-b`, for example
+  `DUET_OPENROUTER_MODELS=openrouter/free,qwen/qwen2.5-vl-72b-instruct:free`. Dots needs a model that can see
+  images and call tools.
 
 ## What you can do
 
@@ -48,6 +105,9 @@ doing it once on screen.
 
 ## Install
 
+The project was renamed from Inkling Duet. Files, services and folders keep the old `inkling-duet` names,
+so existing installs keep working without changes.
+
 ### Windows 10 or 11 (Tiny11 works too)
 
 1. Download this repository and unzip it.
@@ -55,13 +115,13 @@ doing it once on screen.
 
 It turns on WSL2 (one restart the first time; setup resumes after you sign in), imports a private
 Ubuntu 24.04 distro called `InklingDuet`, runs the Linux installer inside it, starts it at logon,
-and puts an **Inkling Duet** link on your desktop that opens <http://localhost:8815>. Your other
+and puts an **Inkling Dots** link on your desktop that opens <http://localhost:8815>. Your other
 WSL distros are not touched. Remove everything with `windows\install.ps1 -Uninstall`.
 
 ### Linux (Ubuntu or Debian)
 
 ```sh
-git clone <this repo> inkling-duet && cd inkling-duet
+git clone <this repo> inkling-dots && cd inkling-dots
 ./install.sh                       # Docker desktop + Freebuff brain
 ./install.sh --backend kvm         # the desktop as a KVM VM instead
 ./install.sh --brains freebuff,local,agy,claude,jcode
@@ -73,7 +133,8 @@ Then open <http://localhost:8815>. The first run asks you to sign in to Freebuff
 
 ## Brains
 
-Pick one in the chat's **Brain** menu. `DUET_BRAINS` in `~/.config/inkling-duet/duet.env` sets which appear.
+Pick one in the chat's **Brain** menu. `DUET_BRAINS` in `~/.config/inkling-duet/duet.env` sets which of the bridge brains appear;
+the free cloud brains appear when their key is set.
 
 | Brain | Needs | Notes |
 |---|---|---|
@@ -82,6 +143,10 @@ Pick one in the chat's **Brain** menu. `DUET_BRAINS` in `~/.config/inkling-duet/
 | `agy` | the Antigravity CLI, signed in | Gemini 4 Hydrogen, Claude Sonnet 5.5, Claude Opus 5.5. |
 | `claude` | the Claude Code CLI, signed in to a Claude plan | Runs `claude -p` turns through `duet-claude-bridge` on port 8819. |
 | `jcode` | the `jcode` CLI on `PATH` | Runs `jcode run --json` turns through `duet-jcode-bridge` on port 8818. |
+| `free:auto` | at least one free key below | Tries your free providers in turn and moves to the next when one hits a limit or fails. |
+| `openrouter`, `gemini`, `groq`, `github`, `mistral`, `nvidia` | that service's free API key in `duet.env` | Turn on by themselves once the key is set. See [Get it running for free](#get-it-running-for-free-5-minutes). |
+| `freellmapi`, `omniroute` | the router running locally, and its key | One key in front of many free tiers; model `auto`. |
+| `ollama`, `custom` | Ollama, or any OpenAI-style URL | `ollama` must be listed in `DUET_BRAINS`; `custom` turns on when `DUET_CUSTOM_URL` is set. |
 
 Every brain gets the same tools: screenshot, click, type, keys, scroll, open app/URL, wait,
 run Python, checkpoint, and ask-the-human.
@@ -124,6 +189,7 @@ The VM's SSH keys are generated per install; none are stored in this repository.
 
 ```
 src/                  Rust viewer server, agent loop, lease, teaching, and bridge binaries (`src/bin/`)
+src/providers.rs      free OpenAI-compatible brains (OpenRouter, Gemini, Groq, routers, Ollama, custom)
 app/                  web UI (`static/`) and noVNC integrity manifest
 desktop/              guest-setup.sh, docker/, kvm/create-vm.sh
 inference/            llama.cpp preset for the local Inkling brain
@@ -136,6 +202,8 @@ graphify-out/         knowledge graph of this repository
 ## Troubleshooting
 
 - `./install.sh --doctor` lists each part as ready or what to run.
+- A free brain says *rate limit* or *quota*: pick **Free · auto-switch** and add a second key so it has somewhere to go.
+- A free brain errors about images or tools: that model can't see screenshots or call tools. Choose another with `DUET_<NAME>_MODELS`.
 - Logs: `sudo journalctl -u inkling-duet -f`, `sudo journalctl -u duet-freebuff-bridge -f`.
 - Watch the Freebuff pane live: `tmux ls`, then `tmux attach -t fb-…` (detach with Ctrl-b d).
 - Black screen: `docker logs inkling-duet-desktop` (or the VM's `/var/log/cloud-init-output.log`).

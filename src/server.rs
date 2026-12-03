@@ -146,6 +146,7 @@ pub fn create_agent(cfg: &Config) -> DuetAgent {
         jcode_url: cfg.jcode_url.clone(),
         brains: cfg.brains.clone(),
         default_brain: cfg.default_brain.clone(),
+        providers: cfg.providers.clone(),
         python: "python3".to_string(),
         work_dir: cfg.work_dir.clone(),
         vault_path: Some(cfg.state_dir.join("vault.json")),
@@ -1229,6 +1230,14 @@ async fn handle_setup_status(State(state): State<AppState>) -> Response {
         "novnc_ready": novnc_ok,
         "brains": cfg.brains,
         "default_brain": cfg.default_brain,
+        "providers": cfg.providers.iter().map(|p| json!({
+            "id": p.id,
+            "label": p.label,
+            "enabled": p.enabled,
+            "has_key": !p.api_key.is_empty(),
+            "needs_key": p.needs_key,
+            "signup": p.signup,
+        })).collect::<Vec<_>>(),
         "checks": {
             "freebuff": { "ok": freebuff_ok, "detail": freebuff_msg, "signed_in": freebuff_signed_in },
             "claude": { "ok": claude_ok, "detail": claude_msg },

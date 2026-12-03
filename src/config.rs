@@ -116,12 +116,26 @@ where
             std::env::current_exe()
                 .ok()
                 .and_then(|p| p.parent().map(PathBuf::from))
-                .filter(|d| d.join("static").is_dir())
+                .and_then(|d| {
+                    if d.join("static").is_dir() {
+                        Some(d)
+                    } else if d.join("app/static").is_dir() {
+                        Some(d.join("app"))
+                    } else {
+                        None
+                    }
+                })
         })
         .or_else(|| {
-            std::env::current_dir()
-                .ok()
-                .filter(|d| d.join("static").is_dir())
+            std::env::current_dir().ok().and_then(|d| {
+                if d.join("static").is_dir() {
+                    Some(d)
+                } else if d.join("app/static").is_dir() {
+                    Some(d.join("app"))
+                } else {
+                    None
+                }
+            })
         })
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("app"));
     let default_state_dir = home.join(".local/share/inkling-duet");

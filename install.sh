@@ -144,14 +144,18 @@ install() {
   sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${pkgs[@]}"
 
   export PATH="$HOME/.cargo/bin:$PATH"
-  if ! command -v cargo >/dev/null; then
-    say "Installing Rust toolchain"
-    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
-    export PATH="$HOME/.cargo/bin:$PATH"
-  fi
+  if [ -x "$BIN_DIR/inkling-duet" ] && [ -x "$BIN_DIR/fetch-novnc" ]; then
+    say "Using prebuilt Rust binaries in $BIN_DIR"
+  else
+    if ! command -v cargo >/dev/null; then
+      say "Installing Rust toolchain"
+      curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+      export PATH="$HOME/.cargo/bin:$PATH"
+    fi
 
-  say "Building Rust binaries"
-  cargo build --release --manifest-path "$REPO/Cargo.toml"
+    say "Building Rust binaries"
+    cargo build --release --manifest-path "$REPO/Cargo.toml"
+  fi
   [ -f "$REPO/app/static/novnc/core/rfb.js" ] || (cd "$REPO" && "$BIN_DIR/fetch-novnc")
 
   mkdir -p "$STATE" "$CONF_DIR"; chmod 700 "$STATE"

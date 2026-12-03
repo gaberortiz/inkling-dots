@@ -151,6 +151,7 @@ pub fn create_agent(cfg: &Config) -> DuetAgent {
         vault_path: Some(cfg.state_dir.join("vault.json")),
         connections_path: Some(cfg.state_dir.join("connections.json")),
         memory_path: Some(cfg.state_dir.join("memory.json")),
+        tasks_path: Some(cfg.state_dir.join("tasks.json")),
         cua_command,
     };
     DuetAgent::new(agent_cfg, Arc::new(|| lease::human_holds(None)))

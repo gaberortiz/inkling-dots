@@ -213,7 +213,8 @@ async function refreshTaskDetail() {
   if (d.mine) chips.push({ label: 'Done, hand back', tone: 'primary', run: () => d.control('release') });
   if (working) chips.push({ label: 'Stop', tone: 'danger', run: () => taskAction('stop') });
   for (const s of t.suggestions || []) chips.push({ label: s, run: () => replyTask(s) });
-  if (['failed', 'ready', 'needs_input'].includes(t.status)) chips.push({ label: 'Try again', run: () => taskAction('retry') });
+  if (['failed', 'error', 'needs_input'].includes(t.status)) chips.push({ label: 'Resume', tone: 'primary', run: () => taskAction('resume') });
+  if (['failed', 'error', 'ready', 'needs_input'].includes(t.status)) chips.push({ label: 'Try again', run: () => taskAction('retry') });
   if (!working && t.status !== 'resolved') chips.push({ label: 'Check it off', run: () => taskAction('resolve') });
   if (!working) chips.push({ label: 'Delete', tone: 'danger', run: () => api(`/api/duet/tasks/${openTask}/delete`, { method: 'POST' }).then(closeTaskDetail) });
   renderChips($('#task-chips'), chips);

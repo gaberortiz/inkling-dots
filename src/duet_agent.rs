@@ -93,6 +93,7 @@ pub struct AgentConfig {
     pub vault_path: Option<PathBuf>,
     pub connections_path: Option<PathBuf>,
     pub memory_path: Option<PathBuf>,
+    pub tasks_path: Option<PathBuf>,
     pub cua_command: Vec<String>,
 }
 
@@ -118,6 +119,7 @@ impl Default for AgentConfig {
             vault_path: None,
             connections_path: None,
             memory_path: None,
+            tasks_path: None,
             cua_command: Vec::new(),
         }
     }
@@ -597,6 +599,7 @@ fn new_task_id() -> String {
 }
 
 /// Internal state for a single chat or background task run.
+#[derive(Serialize, Deserialize)]
 pub struct Run {
     pub id: String,
     pub kind: RunKind,
@@ -606,7 +609,9 @@ pub struct Run {
     pub messages: Vec<Value>,
     pub events: Vec<AgentEvent>,
     pub next_id: u64,
+    #[serde(skip)]
     pub handle: Option<JoinHandle<()>>,
+    #[serde(skip)]
     pub cancel_requested: bool,
     pub bridge_conversation_id: Option<String>,
     pub bridge_sent_count: usize,
@@ -1131,6 +1136,39 @@ pub struct DuetAgent {
     vault: Arc<VaultStore>,
     connections: Arc<ConnectionStore>,
     memory: Arc<MemoryStore>,
+    tasks_file: PathBuf,
+}
+
+fn load_tasks_from_disk(path: &PathBuf) -> HashMap<String, Run> {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return HashMap::new();
+    };
+    let Ok(mut map) = serde_json::from_str::<HashMap<String, Run>>(&raw) else {
+        return HashMap::new();
+    };
+    for run in map.values_mut() {
+        if run.status.is_active() {
+            run.status = RunStatus::NeedsInput;
+            run.add_event("system", "Interrupted by restart — click Resume to continue.");
+        }
+    }
+    map
+}
+
+fn save_tasks_to_disk(path: &PathBuf, tasks: &HashMap<String, Run>) {
+    use std::os::unix::fs::PermissionsExt;
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+        let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+    }
+    let Ok(data) = serde_json::to_string_pretty(tasks) else {
+        return;
+    };
+    let tmp = path.with_extension("json.tmp");
+    if std::fs::write(&tmp, data).is_ok() {
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+        let _ = std::fs::rename(&tmp, path);
+    }
 }
 
 impl DuetAgent {
@@ -1155,6 +1193,11 @@ impl DuetAgent {
             .clone()
             .unwrap_or_else(|| config.work_dir.join("memory.json"));
         let memory = Arc::new(MemoryStore::new(memory_path));
+        let tasks_file = config
+            .tasks_path
+            .clone()
+            .unwrap_or_else(|| config.work_dir.join("tasks.json"));
+        let tasks = load_tasks_from_disk(&tasks_file);
 
         Self {
             config: Arc::new(config),
@@ -1164,7 +1207,7 @@ impl DuetAgent {
             desktop_lock: Arc::new(Mutex::new(())),
             inner: Arc::new(RwLock::new(AgentInner {
                 chat,
-                tasks: HashMap::new(),
+                tasks,
                 holder_id: None,
                 holder_title: None,
             })),
@@ -1172,6 +1215,7 @@ impl DuetAgent {
             vault,
             connections,
             memory,
+            tasks_file,
         }
     }
 
@@ -1345,6 +1389,7 @@ impl DuetAgent {
         let handle = self.spawn_run(RunKind::Task, tid.clone());
         run.handle = Some(handle);
         guard.tasks.insert(tid.clone(), run);
+        save_tasks_to_disk(&self.tasks_file, &guard.tasks);
         let _ = self.event_tx.send(AgentBroadcast::Event {
             run_id: tid,
             event: evt,
@@ -1392,9 +1437,42 @@ impl DuetAgent {
                 });
                 let handle = self.spawn_run(RunKind::Task, tid.to_string());
                 run.handle = Some(handle);
+                let summary = run.summary();
+                save_tasks_to_disk(&self.tasks_file, &guard.tasks);
                 Ok(TaskActionResponse {
                     ok: true,
-                    task: Some(run.summary()),
+                    task: Some(summary),
+                })
+            }
+            "resume" => {
+                let run = guard.tasks.get_mut(tid).ok_or(AgentError::TaskNotFound)?;
+                if run.is_busy() {
+                    return Err(AgentError::Conflict("The task is still working.".to_string()));
+                }
+                let last_is_user = run
+                    .messages
+                    .last()
+                    .and_then(|m| m.get("role"))
+                    .and_then(|r| r.as_str())
+                    == Some("user");
+                if !last_is_user {
+                    run.messages.push(json!({
+                        "role": "user",
+                        "content": "Continue from where you left off."
+                    }));
+                }
+                let evt = run.add_event("system", "Resuming task…");
+                let _ = self.event_tx.send(AgentBroadcast::Event {
+                    run_id: tid.to_string(),
+                    event: evt,
+                });
+                let handle = self.spawn_run(RunKind::Task, tid.to_string());
+                run.handle = Some(handle);
+                let summary = run.summary();
+                save_tasks_to_disk(&self.tasks_file, &guard.tasks);
+                Ok(TaskActionResponse {
+                    ok: true,
+                    task: Some(summary),
                 })
             }
             "retry" => {
@@ -1419,17 +1497,21 @@ impl DuetAgent {
                 });
                 let handle = self.spawn_run(RunKind::Task, tid.to_string());
                 run.handle = Some(handle);
+                let summary = run.summary();
+                save_tasks_to_disk(&self.tasks_file, &guard.tasks);
                 Ok(TaskActionResponse {
                     ok: true,
-                    task: Some(run.summary()),
+                    task: Some(summary),
                 })
             }
             "stop" => {
                 let run = guard.tasks.get_mut(tid).ok_or(AgentError::TaskNotFound)?;
                 Self::stop_run(run);
+                let summary = run.summary();
+                save_tasks_to_disk(&self.tasks_file, &guard.tasks);
                 Ok(TaskActionResponse {
                     ok: true,
-                    task: Some(run.summary()),
+                    task: Some(summary),
                 })
             }
             "resolve" => {
@@ -1441,14 +1523,17 @@ impl DuetAgent {
                     run_id: tid.to_string(),
                     status: RunStatus::Resolved,
                 });
+                let summary = run.summary();
+                save_tasks_to_disk(&self.tasks_file, &guard.tasks);
                 Ok(TaskActionResponse {
                     ok: true,
-                    task: Some(run.summary()),
+                    task: Some(summary),
                 })
             }
             "delete" => {
                 if let Some(mut run) = guard.tasks.remove(tid) {
                     Self::stop_run(&mut run);
+                    save_tasks_to_disk(&self.tasks_file, &guard.tasks);
                     let _ = self.event_tx.send(AgentBroadcast::TaskDeleted {
                         run_id: tid.to_string(),
                     });
@@ -1515,6 +1600,9 @@ impl DuetAgent {
                 run_id: run_id.to_string(),
                 status,
             });
+        }
+        if kind == RunKind::Task {
+            save_tasks_to_disk(&self.tasks_file, &guard.tasks);
         }
     }
 
@@ -2648,5 +2736,34 @@ mod tests {
             agent.get_task(&summary.id).await,
             Err(AgentError::TaskNotFound)
         ));
+    }
+
+    #[tokio::test]
+    async fn test_tasks_persist_and_resume() {
+        let dir = std::env::temp_dir().join(format!("inkling_tasks_test_{}", Uuid::new_v4()));
+        let tasks_path = dir.join("tasks.json");
+        let cfg = AgentConfig {
+            tasks_path: Some(tasks_path.clone()),
+            ..Default::default()
+        };
+        let agent = DuetAgent::new(cfg.clone(), Arc::new(|| false));
+        let summary = agent
+            .create_task("Persistent job", Some("Persist Test"), None)
+            .await
+            .unwrap();
+        let _ = agent.task_action(&summary.id, "stop", None).await.unwrap();
+
+        // Reload in a fresh DuetAgent instance
+        let reloaded = DuetAgent::new(cfg, Arc::new(|| false));
+        let detail = reloaded.get_task(&summary.id).await.unwrap();
+        assert_eq!(detail.summary.title, "Persist Test");
+
+        let resumed = reloaded
+            .task_action(&summary.id, "resume", None)
+            .await
+            .unwrap();
+        assert!(resumed.ok);
+        let _ = reloaded.task_action(&summary.id, "stop", None).await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

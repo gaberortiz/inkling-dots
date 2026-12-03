@@ -1118,7 +1118,7 @@ impl McpClient {
                 "protocolVersion": "2024-11-05",
                 "capabilities": {},
                 "clientInfo": {
-                    "name": "inkling-duet",
+                    "name": "inkling-dots",
                     "version": env!("CARGO_PKG_VERSION")
                 }
             }

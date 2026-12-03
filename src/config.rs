@@ -140,7 +140,7 @@ where
             })
         })
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("app"));
-    let default_state_dir = home.join(".local/share/inkling-duet");
+    let default_state_dir = home.join(".local/share/inkling-dots");
     let state_dir = PathBuf::from(env_or(
         "DUET_STATE_DIR",
         &default_state_dir.to_string_lossy(),
@@ -169,7 +169,7 @@ where
             .collect();
 
     let transport = env_or("DUET_TRANSPORT", "docker");
-    let docker_name = env_or("DUET_DOCKER_NAME", "inkling-duet-desktop");
+    let docker_name = env_or("DUET_DOCKER_NAME", "inkling-dots-desktop");
     let ssh_target = env_or("DUET_SSH_TARGET", "hermes@192.168.122.50");
     let ssh_key = PathBuf::from(env_or(
         "DUET_SSH_KEY",
@@ -447,7 +447,7 @@ mod tests {
         let cfg = load_config_from(map_env(&[("HOME", "/home/tester")]));
         assert_eq!(
             cfg.state_dir,
-            PathBuf::from("/home/tester/.local/share/inkling-duet")
+            PathBuf::from("/home/tester/.local/share/inkling-dots")
         );
         assert_eq!(cfg.bind_host, "127.0.0.1");
         assert_eq!(cfg.bind_port, 8815);
@@ -458,7 +458,7 @@ mod tests {
         );
         assert_eq!(cfg.frame_ancestors, "'self'");
         assert_eq!(cfg.transport, "docker");
-        assert_eq!(cfg.docker_name, "inkling-duet-desktop");
+        assert_eq!(cfg.docker_name, "inkling-dots-desktop");
         assert_eq!(cfg.brains, vec!["local", "freebuff", "agy", "claude", "jcode"]);
         assert_eq!(cfg.code_roots, vec![PathBuf::from("/home/tester/Projects")]);
         assert_eq!(cfg.code_agents.get("claude").map(String::as_str), Some("claude"));
@@ -518,7 +518,7 @@ mod tests {
                 "-i",
                 "-u",
                 "hermes",
-                "inkling-duet-desktop",
+                "inkling-dots-desktop",
                 "bash",
                 "-lc",
                 "echo hi"

@@ -1,4 +1,4 @@
-//! Entrypoint for the `inkling-duet` HTTP/WebSocket viewer and agent server.
+//! Entrypoint for the `inkling-dots` HTTP/WebSocket viewer and agent server.
 
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::net::SocketAddr;
@@ -10,12 +10,12 @@ use clap::Parser;
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 
-use inkling_duet::auth::{write_auth_file, HubDesktopAuth};
-use inkling_duet::config;
-use inkling_duet::server::{self, AppState};
+use inkling_dots::auth::{write_auth_file, HubDesktopAuth};
+use inkling_dots::config;
+use inkling_dots::server::{self, AppState};
 
 #[derive(Debug, Parser)]
-#[command(name = "inkling-duet", about = "Authenticated VM viewer and Duet desktop agent server")]
+#[command(name = "inkling-dots", about = "Authenticated VM viewer and Inkling Dots desktop agent server")]
 struct Cli {
     /// Override bind host (defaults to DUET_BIND_HOST / 127.0.0.1).
     #[arg(long)]
@@ -89,7 +89,7 @@ async fn main() -> Result<()> {
         .with_context(|| format!("failed to bind {bind_addr}"))?;
 
     info!(
-        "inkling-duet listening on http://{} (transport={})",
+        "inkling-dots listening on http://{} (transport={})",
         bind_addr, cfg.transport
     );
 
@@ -102,7 +102,7 @@ async fn main() -> Result<()> {
     .context("server error")?;
 
     agent.shutdown().await;
-    info!("inkling-duet stopped");
+    info!("inkling-dots stopped");
     Ok(())
 }
 

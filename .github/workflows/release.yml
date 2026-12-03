@@ -28,7 +28,7 @@ jobs:
         id: pkg
         run: |
           name="inkling-dots-${GITHUB_REF_NAME}-x86_64-linux"
-          bins="inkling-duet duet-agy-bridge duet-claude-bridge duet-jcode-bridge duet-freebuff-bridge duet-code-bridge fetch-novnc"
+          bins="inkling-dots duet-agy-bridge duet-claude-bridge duet-jcode-bridge duet-freebuff-bridge duet-code-bridge fetch-novnc"
           mkdir -p "dist/target/release"
           for b in $bins; do install -m 755 "target/release/$b" "dist/target/release/$b"; done
           tar -C dist -czf "$name.tar.gz" target

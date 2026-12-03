@@ -3,8 +3,8 @@ services:
     build:
       context: ..
       dockerfile: docker/Dockerfile
-    image: inkling-duet-desktop:latest
-    container_name: inkling-duet-desktop
+    image: inkling-dots-desktop:latest
+    container_name: inkling-dots-desktop
     hostname: duet-desktop
     restart: unless-stopped
     shm_size: 2gb

@@ -15,9 +15,9 @@ while [ $# -gt 0 ]; do
   esac
 done
 HERE=$(cd "$(dirname "$0")" && pwd)
-STATE=${DUET_STATE_DIR:-$HOME/.local/share/inkling-duet}
+STATE=${DUET_STATE_DIR:-$HOME/.local/share/inkling-dots}
 ACCESS=$STATE/vm_access
-IMAGES=${DUET_VM_IMAGES:-/var/lib/libvirt/images/inkling-duet}
+IMAGES=${DUET_VM_IMAGES:-/var/lib/libvirt/images/inkling-dots}
 IMG_URL=https://cloud-images.ubuntu.com/noble/current
 IMG=noble-server-cloudimg-amd64.img
 VIRSH="virsh -c qemu:///system"
@@ -33,7 +33,7 @@ fi
 
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 install -d -m 700 "$ACCESS"
-[ -f "$ACCESS/guest_access" ] || ssh-keygen -q -t ed25519 -N '' -C "inkling-duet host" -f "$ACCESS/guest_access"
+[ -f "$ACCESS/guest_access" ] || ssh-keygen -q -t ed25519 -N '' -C "inkling-dots host" -f "$ACCESS/guest_access"
 ssh-keygen -q -t ed25519 -N '' -C "$NAME host key" -f "$work/hostkey"
 
 echo "Downloading and checking the Ubuntu 24.04 cloud image…"

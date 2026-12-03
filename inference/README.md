@@ -7,7 +7,7 @@ llama.cpp built with `GGML_VULKAN=ON` (or CUDA/ROCm), about 23 tok/s on a 12 GB 
 1. Build llama.cpp from master (it has the Inkling parser and looped-MoE support).
 2. Put the two GGUF files where `preset.ini` points, or edit the paths.
 3. `llama-server --models-preset preset.ini --models-max 1 --host 127.0.0.1 --port 8084 --jinja`
-4. In `~/.config/inkling-duet/duet.env`: `DUET_BRAINS=local,freebuff` and restart `inkling-duet`.
+4. In `~/.config/inkling-dots/duet.env`: `DUET_BRAINS=local,freebuff` and restart `inkling-dots`.
 
 Inside WSL, a GPU build needs the WSL GPU driver; without one, use the Freebuff brain.
 

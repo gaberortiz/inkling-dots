@@ -119,7 +119,7 @@ WantedBy=multi-user.target
 UNIT
 }
 
-uninstall() {
+undo_install() {
   for u in inkling-duet duet-freebuff-bridge duet-agy-bridge duet-claude-bridge duet-jcode-bridge duet-code-bridge; do
     sudo systemctl disable --now "$u" 2>/dev/null || true
     sudo rm -f "/etc/systemd/system/$u.service"
@@ -129,7 +129,7 @@ uninstall() {
   say "Services removed. Your config ($CONF_DIR) and data ($STATE) are kept."
 }
 
-install() {
+do_install() {
   need_systemd
   [ -n "$BACKEND" ] || BACKEND=$(env_get DUET_BACKEND); [ -n "$BACKEND" ] || BACKEND=docker
   [ -n "$BRAINS" ] || BRAINS=$(env_get DUET_BRAINS); [ -n "$BRAINS" ] || BRAINS=freebuff
@@ -246,7 +246,7 @@ install() {
 }
 
 case $ACTION in
-  install) install ;;
+  install) do_install ;;
   doctor) doctor ;;
   password) set_password; sudo systemctl restart inkling-duet 2>/dev/null || true ;;
   uninstall) uninstall ;;

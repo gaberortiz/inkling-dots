@@ -28,7 +28,7 @@ install -Dm 755 "$REPO/target/release/duet-agy-bridge" "$HOME/.local/bin/duet-ag
 mkdir -p "$HOME/.config/systemd/user"
 cat > "$HOME/.config/systemd/user/duet-freebuff-bridge.service" <<UNIT
 [Unit]
-Description=Freebuff (DeepSeek) brain bridge for Inkling Duet
+Description=Freebuff (DeepSeek) brain bridge for Inkling Dots
 After=network-online.target
 
 [Service]
@@ -46,7 +46,7 @@ install -Dm 755 "$REPO/target/release/duet-claude-bridge" "$HOME/.local/bin/duet
 install -Dm 755 "$REPO/target/release/duet-jcode-bridge" "$HOME/.local/bin/duet-jcode-bridge"
 cat > "$HOME/.config/systemd/user/duet-claude-bridge.service" <<UNIT
 [Unit]
-Description=Claude Plan CLI bridge for Inkling Duet
+Description=Claude Plan CLI bridge for Inkling Dots
 After=network-online.target
 
 [Service]
@@ -60,7 +60,7 @@ WantedBy=default.target
 UNIT
 cat > "$HOME/.config/systemd/user/duet-jcode-bridge.service" <<UNIT
 [Unit]
-Description=J-Code lightweight harness bridge for Inkling Duet
+Description=J-Code lightweight harness bridge for Inkling Dots
 After=network-online.target
 
 [Service]
@@ -74,7 +74,7 @@ WantedBy=default.target
 UNIT
 cat > "$HOME/.config/systemd/user/duet-code-bridge.service" <<UNIT
 [Unit]
-Description=Remote coding sessions for Inkling Duet
+Description=Remote coding sessions for Inkling Dots
 After=network-online.target
 
 [Service]

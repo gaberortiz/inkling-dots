@@ -78,7 +78,7 @@ write_files:
 runcmd:
   - [bash, /root/guest-setup.sh, install]
   - [bash, /root/guest-setup.sh, services]
-final_message: "Inkling Duet desktop ready after \$UPTIME seconds"
+final_message: "Inkling Dots desktop ready after \$UPTIME seconds"
 EOF
 printf 'instance-id: %s\nlocal-hostname: %s\n' "$NAME-$(date +%s)" "$NAME" > "$work/meta-data"
 cloud-localds "$work/seed.iso" "$work/user-data" "$work/meta-data"

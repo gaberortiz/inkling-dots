@@ -97,7 +97,7 @@ focusBtn.onclick = () => {
 
 const STATUS_TEXT = { idle: 'idle', waiting: 'waiting for desktop', running: 'working', paused_human: 'waiting for you', error: 'error' };
 
-function brainName() { const o = model.options[model.selectedIndex]; return o ? o.textContent.split(' · ')[0] : 'Duet'; }
+function brainName() { const o = model.options[model.selectedIndex]; return o ? o.textContent.split(' · ')[0] : 'Dots'; }
 
 async function sendChat(text) {
   const prompt = (text ?? input.value).trim();
@@ -298,6 +298,12 @@ async function refreshSetup() {
     { id: 'local', name: 'Local llama.cpp', ok: d.checks.local.ok, detail: d.checks.local.detail },
     { id: 'code', name: 'Coding Sessions', ok: d.checks.code.ok, detail: d.checks.code.detail },
   ];
+  // Free cloud and router brains: on once their key is in duet.env.
+  for (const p of (d.providers || [])) {
+    if (p.id === 'custom' && !p.enabled) continue;
+    const detail = p.enabled ? 'on' : (p.needs_key ? 'add its key to duet.env' : 'add to DUET_BRAINS');
+    rows.push({ id: p.id, name: `${p.label} (free)`, ok: p.enabled, detail, link: p.signup });
+  }
   for (const r of rows) {
     const card = el('div', 'setup-card');
     const left = el('div', 'setup-card-info');
@@ -308,6 +314,11 @@ async function refreshSetup() {
     const right = el('div', 'setup-card-actions');
     const badge = el('span', 'status-tag ' + (r.ok ? 'ok' : 'off'), r.ok ? 'ready' : r.detail);
     right.append(badge);
+    if (r.link && !r.ok) {
+      const a = el('a', 'btn ghost small', r.link.includes('github.com/') && !r.link.includes('/settings/') ? 'Project page' : 'Get a free key');
+      a.href = r.link; a.target = '_blank'; a.rel = 'noopener noreferrer';
+      right.append(a);
+    }
     if (r.login) {
       const btn = el('button', 'btn ghost small', 'Sign in');
       btn.type = 'button';
@@ -604,7 +615,7 @@ function renderMemory() {
   memoryEmpty.hidden = shown.length > 0;
   memoryEmpty.textContent = memoryItems.length && !shown.length
     ? 'No lessons match that filter.'
-    : 'Nothing learned yet. Duet saves preferences, site quirks and workflows here as it works, and reads them back on later runs.';
+    : 'Nothing learned yet. Dots saves preferences, site quirks and workflows here as it works, and reads them back on later runs.';
   for (const item of shown) {
     const li = el('li', 'vault-item');
     const head = el('div', 'vault-item-head');
@@ -809,10 +820,10 @@ setInterval(refreshUsage, 60000);
 // ---------- Visual Walkthrough & First-Run Onboarding ----------
 const tourOverlay = $('#tour-overlay'), tourSpot = $('#tour-spotlight'), tourCard = $('#tour-card');
 const TOUR_STEPS = [
-  { sel: '#screen-wrap', title: '1. Live Desktop', body: 'Watch Duet work in Chrome and Ubuntu apps in real time. Click "Take over" in the top bar anytime to type or click yourself, then "Hand back".' },
-  { sel: '#duet-model', title: '2. Choose a Brain', body: 'Switch between Freebuff (DeepSeek), Claude Plan, J-Code, Antigravity, or your local Inkling-2-Mini model.' },
-  { sel: '#chat-pane', title: '3. Desktop-First Chat', body: 'Duet always checks the desktop screen first before acting or replying, verifies every step, and saves reusable lessons across runs.' },
-  { sel: '#tab-vault', title: '4. Vault (Passwords & Cards)', body: 'Save logins, credit cards, and personal context. Duet sees a masked index and looks them up only when needed.', pre: () => $('#tab-vault').click() },
+  { sel: '#screen-wrap', title: '1. Live Desktop', body: 'Watch Dots work in Chrome and Ubuntu apps in real time. Click "Take over" in the top bar anytime to type or click yourself, then "Hand back".' },
+  { sel: '#duet-model', title: '2. Choose a Brain', body: 'Switch between Freebuff (DeepSeek), free cloud models (OpenRouter, Gemini, Groq, GitHub Models and more), Claude Plan, J-Code, Antigravity, or your local Inkling-2-Mini model. Free · auto-switch moves to the next provider when one hits a limit.' },
+  { sel: '#chat-pane', title: '3. Desktop-First Chat', body: 'Dots always checks the desktop screen first before acting or replying, verifies every step, and saves reusable lessons across runs.' },
+  { sel: '#tab-vault', title: '4. Vault (Passwords & Cards)', body: 'Save logins, credit cards, and personal context. Dots sees a masked index and looks them up only when needed.', pre: () => $('#tab-vault').click() },
   { sel: '#tab-connections', title: '5. Connections & MCPs', body: 'One-click connect MCP servers (Filesystem, Fetch, Playwright, Memory) and app integrations (GitHub, Slack, Linear, Notion).', pre: () => $('#tab-connections').click() },
   { sel: '#tab-setup', title: '6. Setup & Coding Sessions', body: 'Use Setup anytime to check bridge health, sign into Freebuff/Claude/J-Code, or set a viewer password. Use the Code tab for live terminal sessions.', pre: () => $('#tab-setup').click() },
 ];

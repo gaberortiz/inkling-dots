@@ -1,4 +1,4 @@
-//! Inkling Duet agent: chat and background tasks, each a run of the same tool loop.
+//! Inkling Dots agent: chat and background tasks, each a run of the same tool loop.
 //!
 //! There is one desktop, so runs take turns on it (`desktop_lock`): the chat and every
 //! queued task wait for the run ahead of them. A human takeover (the lease) pauses
@@ -24,6 +24,7 @@ use uuid::Uuid;
 
 use crate::connections::{ConnectionKind, ConnectionStore, McpTransport};
 use crate::memory::{LessonInput, MemoryStore};
+use crate::providers::{Provider, FREE_AUTO_ID};
 use crate::vault::VaultStore;
 
 pub const MAX_TURNS: usize = 100;
@@ -31,7 +32,7 @@ pub const MAX_TOTAL_TURNS: usize = 500;
 pub const MAX_TASKS: usize = 50;
 
 pub const SYSTEM_PROMPT: &str = "\
-You are Inkling Duet, an autonomous desktop & workflow assistant controlling Chrome and Ubuntu apps (1280x800).
+You are Inkling Dots, an autonomous desktop & workflow assistant controlling Chrome and Ubuntu apps (1280x800).
 - ALWAYS call get_desktop_state first on every prompt before answering or acting, so you always see what is currently on the desktop screen.
 - Desktop / browser loop (Observe -> Act -> Verify):
   1. Coordinates are raw screen pixels (x 0..1280, y 0..800), never normalized 0..1000. Use delivery_mode='foreground' for clicks/typing, or launch_app(name='google-chrome', urls=[...]) to open URLs.
@@ -97,6 +98,8 @@ pub struct AgentConfig {
     pub jcode_url: String,
     pub brains: Vec<String>,
     pub default_brain: String,
+    /// OpenAI-compatible cloud and router brains; enabled ones join the Brain menu.
+    pub providers: Vec<Provider>,
     pub python: String,
     pub work_dir: PathBuf,
     pub vault_path: Option<PathBuf>,
@@ -125,6 +128,7 @@ impl Default for AgentConfig {
                 "jcode".to_string(),
             ],
             default_brain: String::new(),
+            providers: Vec::new(),
             python: "python3".to_string(),
             work_dir: PathBuf::from("/tmp"),
             vault_path: None,
@@ -222,6 +226,28 @@ pub fn available_models(brains: &[String], local_model: &str) -> Vec<ModelInfo> 
     for brain in brains {
         if let Some(models) = map.get(brain.as_str()) {
             out.extend(models.iter().cloned());
+        }
+    }
+    out
+}
+
+/// Brain menu entries for the enabled OpenAI-compatible providers, led by `Free · auto-switch`
+/// when any of them is on.
+pub fn provider_models(providers: &[Provider]) -> Vec<ModelInfo> {
+    let enabled: Vec<&Provider> = providers.iter().filter(|p| p.enabled).collect();
+    let mut out = Vec::new();
+    if !enabled.is_empty() {
+        out.push(ModelInfo {
+            id: FREE_AUTO_ID.to_string(),
+            label: "Free · auto-switch between your providers".to_string(),
+        });
+    }
+    for p in enabled {
+        for (model, label) in &p.models {
+            out.push(ModelInfo {
+                id: p.model_id(model),
+                label: label.clone(),
+            });
         }
     }
     out
@@ -431,7 +457,7 @@ pub fn tools_schema() -> Value {
             "type": "function",
             "function": {
                 "name": "remember_lesson",
-                "description": "Save a reusable lesson, user preference, site quirk, or workflow so Duet remembers it across future runs.",
+                "description": "Save a reusable lesson, user preference, site quirk, or workflow so Dots remembers it across future runs.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -1251,6 +1277,8 @@ pub struct DuetAgent {
     tasks_file: PathBuf,
     chat_file: Option<PathBuf>,
     usage: Arc<std::sync::Mutex<HashMap<String, BrainUsage>>>,
+    /// Provider the Free (auto) brain used last; it starts there next turn.
+    free_cursor: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 fn load_tasks_from_disk(path: &PathBuf) -> HashMap<String, Run> {
@@ -1311,7 +1339,12 @@ fn write_private_json<T: Serialize + ?Sized>(path: &PathBuf, value: &T) {
 impl DuetAgent {
     /// Create a new `DuetAgent` with the given config and lease check callback.
     pub fn new(config: AgentConfig, human_holds: LeaseCheckFn) -> Self {
-        let models = available_models(&config.brains, &config.local_model);
+        let mut models = available_models(&config.brains, &config.local_model);
+        for m in provider_models(&config.providers) {
+            if !models.iter().any(|x| x.id == m.id) {
+                models.push(m);
+            }
+        }
         let default_m = default_model(&config.default_brain, &models, &config.local_model);
         let chat_file = config.chat_path.clone();
         let chat = chat_file
@@ -1359,6 +1392,7 @@ impl DuetAgent {
             tasks_file,
             chat_file,
             usage: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            free_cursor: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         }
     }
 
@@ -1430,7 +1464,7 @@ impl DuetAgent {
         let mut guard = self.inner.write().await;
         if guard.chat.is_busy() {
             return Err(AgentError::Conflict(
-                "Duet is still working on the last message; stop it first.".to_string(),
+                "Dots is still working on the last message; stop it first.".to_string(),
             ));
         }
 
@@ -1501,7 +1535,15 @@ impl DuetAgent {
             if seen.day != today {
                 seen.turns_today = 0;
             }
+            let provider_label = self
+                .config
+                .providers
+                .iter()
+                .find(|p| p.id == b)
+                .map(|p| p.label.clone());
             let label = match b.as_str() {
+                _ if provider_label.is_some() => provider_label.as_deref().unwrap_or_default(),
+                "free" => "Free (auto-switch)",
                 "claude" => "Claude Plan",
                 "freebuff" => "Freebuff",
                 "agy" => "Antigravity",
@@ -1540,7 +1582,7 @@ impl DuetAgent {
             } else if b == "local" {
                 entry["note"] = json!("Runs on your own hardware: no usage limit.");
             } else {
-                entry["note"] = json!("This service does not publish its limits; Duet shows turns sent today and flags the moment it reports a limit.");
+                entry["note"] = json!("This service does not publish its limits; Dots shows turns sent today and flags the moment it reports a limit.");
             }
             out.push(entry);
         }
@@ -2303,6 +2345,70 @@ impl DuetAgent {
         }
 
         prune_old_screenshots(messages, 2);
+        if model == FREE_AUTO_ID {
+            return self.call_free_auto(sys_prompt, messages).await;
+        }
+        if let Some(p) = self.config.providers.iter().find(|p| p.id == brain && model.contains(':')) {
+            let sub_model = model.split_once(':').map(|(_, m)| m).unwrap_or(model);
+            return self
+                .call_openai(&p.url, &p.api_key, sub_model, false, sys_prompt, messages)
+                .await;
+        }
+        self.call_openai(&self.config.llm_url, "", model, true, sys_prompt, messages)
+            .await
+    }
+
+    /// `Free · auto-switch`: ask each enabled provider in turn, starting with the one that
+    /// answered last, and move on when one fails (rate limit, quota, outage, bad model).
+    async fn call_free_auto(
+        &self,
+        sys_prompt: &str,
+        messages: &[Value],
+    ) -> Result<LlmTurnOutput, AgentError> {
+        use std::sync::atomic::Ordering;
+        let enabled: Vec<&Provider> = self.config.providers.iter().filter(|p| p.enabled).collect();
+        if enabled.is_empty() {
+            return Err(AgentError::Bridge(
+                "No free provider is set up. Add a key such as OPENROUTER_API_KEY to duet.env and restart.".to_string(),
+            ));
+        }
+        let start = self.free_cursor.load(Ordering::Relaxed) % enabled.len();
+        let mut errors = Vec::new();
+        for i in 0..enabled.len() {
+            let idx = (start + i) % enabled.len();
+            let p = enabled[idx];
+            let Some((model, _)) = p.models.first() else { continue };
+            match self
+                .call_openai(&p.url, &p.api_key, model, false, sys_prompt, messages)
+                .await
+            {
+                Ok(out) => {
+                    self.free_cursor.store(idx, Ordering::Relaxed);
+                    return Ok(out);
+                }
+                Err(e) => {
+                    warn!(provider = %p.id, error = %e, "free auto-switch: provider failed, trying the next");
+                    self.note_usage(&p.model_id(model), Some(e.to_string()));
+                    errors.push(format!("{}: {}", p.label, truncate_chars(&e.to_string(), 160)));
+                }
+            }
+        }
+        Err(AgentError::Bridge(format!(
+            "Every free provider failed (rate limit reached on all?). {}",
+            errors.join(" | ")
+        )))
+    }
+
+    /// One chat-completions call to an OpenAI-compatible endpoint.
+    async fn call_openai(
+        &self,
+        url: &str,
+        api_key: &str,
+        model: &str,
+        local: bool,
+        sys_prompt: &str,
+        messages: &[Value],
+    ) -> Result<LlmTurnOutput, AgentError> {
         let mut full_messages = Vec::with_capacity(messages.len() + 1);
         full_messages.push(json!({
             "role": "system",
@@ -2310,23 +2416,31 @@ impl DuetAgent {
         }));
         full_messages.extend(messages.iter().cloned());
 
-        let payload = json!({
+        let mut payload = json!({
             "model": model,
             "messages": full_messages,
             "tools": tools_schema(),
             "tool_choice": "auto",
             "max_tokens": 1024,
             "temperature": 0.2,
-            "chat_template_kwargs": { "enable_thinking": false }
         });
+        if local {
+            // llama.cpp only; hosted APIs may reject unknown fields.
+            payload["chat_template_kwargs"] = json!({ "enable_thinking": false });
+        }
 
-        let resp = self
+        let mut req = self
             .http
-            .post(&self.config.llm_url)
+            .post(url)
             .json(&payload)
-            .timeout(Duration::from_secs(300))
-            .send()
-            .await?;
+            .timeout(Duration::from_secs(300));
+        if !api_key.is_empty() {
+            req = req.bearer_auth(api_key);
+        }
+        if url.contains("openrouter.ai") {
+            req = req.header("X-Title", "Inkling Dots");
+        }
+        let resp = req.send().await?;
 
         let status = resp.status();
         let text = resp.text().await?;
@@ -3147,6 +3261,58 @@ mod tests {
             .unwrap();
         assert!(resumed.ok);
         let _ = reloaded.task_action(&summary.id, "stop", None).await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    async fn mock_llm(status: u16, reply: &'static str) -> String {
+        use axum::{http::StatusCode, routing::post, Json, Router};
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move |axum::extract::Json(body): axum::extract::Json<Value>| async move {
+                assert!(body.get("chat_template_kwargs").is_none());
+                (
+                    StatusCode::from_u16(status).unwrap(),
+                    Json(json!({"choices": [{"message": {"content": reply}}], "error": {"message": "rate limit"}})),
+                )
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        format!("http://{addr}/v1/chat/completions")
+    }
+
+    #[tokio::test]
+    async fn free_auto_skips_a_rate_limited_provider() {
+        let limited = mock_llm(429, "").await;
+        let working = mock_llm(200, "hello from b").await;
+        let provider = |id: &str, url: String| Provider {
+            id: id.to_string(),
+            label: id.to_string(),
+            url,
+            api_key: "k".to_string(),
+            signup: String::new(),
+            needs_key: true,
+            models: vec![("m".to_string(), "M".to_string())],
+            enabled: true,
+        };
+        let dir = std::env::temp_dir().join(format!("duet-free-{}", Uuid::new_v4()));
+        let agent = DuetAgent::new(
+            AgentConfig {
+                brains: vec![],
+                providers: vec![provider("a", limited), provider("b", working)],
+                work_dir: dir.clone(),
+                ..Default::default()
+            },
+            Arc::new(|| false),
+        );
+        assert!(agent.available_models.iter().any(|m| m.id == FREE_AUTO_ID));
+        assert!(agent.available_models.iter().any(|m| m.id == "b:m"));
+        let mut msgs = vec![json!({"role": "user", "content": "hi"})];
+        let out = agent.call_llm(FREE_AUTO_ID, "sys", &mut msgs, None, 0).await.unwrap();
+        assert_eq!(out.content, "hello from b");
+        let direct = agent.call_llm("b:m", "sys", &mut msgs, None, 0).await.unwrap();
+        assert_eq!(direct.content, "hello from b");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Inkling Duet installer for Ubuntu/Debian, native or inside WSL2.
+# Inkling Dots installer for Ubuntu/Debian, native or inside WSL2.
 #
 #   ./install.sh                     everything, Docker desktop, Freebuff brain (the easy path)
 #   ./install.sh --backend kvm       the desktop as a KVM VM instead of a container
@@ -66,7 +66,7 @@ doctor() {
   # shellcheck disable=SC1090
   set -a; [ -f "$ENV_FILE" ] && . "$ENV_FILE"; set +a
   local port=${DUET_BIND_PORT:-8815}
-  echo "Inkling Duet doctor"
+  echo "Inkling Dots doctor"
   check "config $ENV_FILE" "test -f $ENV_FILE" "run ./install.sh"
   check "inkling-duet binary" "test -x $BIN_DIR/inkling-duet" "run ./install.sh"
   check "noVNC" "test -f $REPO/app/static/novnc/core/rfb.js" "run ./install.sh"
@@ -92,6 +92,15 @@ doctor() {
   case ,${DUET_BRAINS:-}, in *,jcode,*)
     check "j-code bridge" "curl -fsS http://127.0.0.1:${JCODE_BRIDGE_PORT:-8818}/health" "sudo systemctl restart duet-jcode-bridge"
     check "jcode CLI" "command -v jcode || test -x $HOME/.local/bin/jcode" "install jcode onto PATH" ;; esac
+  for kv in "OpenRouter:${OPENROUTER_API_KEY:-}" "Gemini:${GEMINI_API_KEY:-${GOOGLE_API_KEY:-}}" "Groq:${GROQ_API_KEY:-}" \
+            "GitHub Models:${GITHUB_MODELS_TOKEN:-}" "Mistral:${MISTRAL_API_KEY:-}" "NVIDIA:${NVIDIA_API_KEY:-}" \
+            "FreeLLMAPI:${FREELLMAPI_API_KEY:-}" "OmniRoute:${OMNIROUTE_API_KEY:-}"; do
+    [ -n "${kv#*:}" ] && printf '  \033[32mon\033[0m     free brain %s (key set)\n' "${kv%%:*}"
+  done
+  [ -n "${FREELLMAPI_API_KEY:-}" ] && check "FreeLLMAPI on :3001" "curl -fsS http://127.0.0.1:3001/v1/models -H 'Authorization: Bearer $FREELLMAPI_API_KEY'" "start FreeLLMAPI (see README)"
+  [ -n "${OMNIROUTE_API_KEY:-}" ] && check "OmniRoute on :20128" "curl -fsS http://127.0.0.1:20128/v1/models -H 'Authorization: Bearer $OMNIROUTE_API_KEY'" "run: omniroute"
+  case ,${DUET_BRAINS:-}, in *,ollama,*)
+    check "Ollama on :11434" "curl -fsS http://127.0.0.1:11434/api/tags" "install Ollama and run: ollama pull qwen3-vl:8b" ;; esac
   return $ok
 }
 
@@ -194,34 +203,34 @@ do_install() {
       say "Installing Freebuff"
       npm install -g --prefix "$HOME/.local" freebuff
     fi
-    write_unit duet-freebuff-bridge "Freebuff (DeepSeek) brain bridge for Inkling Duet" "$BIN_DIR/duet-freebuff-bridge"
+    write_unit duet-freebuff-bridge "Freebuff (DeepSeek) brain bridge for Inkling Dots" "$BIN_DIR/duet-freebuff-bridge"
     ;; esac
   case ,$BRAINS, in *,agy,*)
     command -v agy >/dev/null || warn "agy (Antigravity CLI) is not on PATH; the agy brain will error until it is installed and signed in."
-    write_unit duet-agy-bridge "Antigravity CLI brain bridge for Inkling Duet" "$BIN_DIR/duet-agy-bridge"
+    write_unit duet-agy-bridge "Antigravity CLI brain bridge for Inkling Dots" "$BIN_DIR/duet-agy-bridge"
     ;; esac
   case ,$BRAINS, in *,claude,*)
     command -v claude >/dev/null || [ -x "$HOME/.local/bin/claude" ] \
       || warn "claude (Claude Code CLI) is not on PATH; the claude brain will error until it is installed and signed in."
-    write_unit duet-claude-bridge "Claude Plan CLI bridge for Inkling Duet" "$BIN_DIR/duet-claude-bridge"
+    write_unit duet-claude-bridge "Claude Plan CLI bridge for Inkling Dots" "$BIN_DIR/duet-claude-bridge"
     ;; esac
   case ,$BRAINS, in *,jcode,*)
     command -v jcode >/dev/null || [ -x "$HOME/.local/bin/jcode" ] \
       || warn "jcode is not on PATH; the jcode brain will error until it is installed."
-    write_unit duet-jcode-bridge "J-Code lightweight harness bridge for Inkling Duet" "$BIN_DIR/duet-jcode-bridge"
+    write_unit duet-jcode-bridge "J-Code lightweight harness bridge for Inkling Dots" "$BIN_DIR/duet-jcode-bridge"
     ;; esac
   [ -n "$CODE" ] || CODE=$( [ -n "$(env_get DUET_CODE_URL)" ] && echo 1 || true )
   if [ -n "$CODE" ]; then
     env_set DUET_CODE_URL http://127.0.0.1:8829
     grep -q '^CODE_ROOTS=' "$ENV_FILE" || env_set CODE_ROOTS "$HOME/Projects"
     mkdir -p "$HOME/Projects"
-    write_unit duet-code-bridge "Remote coding sessions for Inkling Duet" "$BIN_DIR/duet-code-bridge"
+    write_unit duet-code-bridge "Remote coding sessions for Inkling Dots" "$BIN_DIR/duet-code-bridge"
     warn "Coding sessions are on: anyone who can sign in to the viewer can run agent CLIs in $(env_get CODE_ROOTS)."
   fi
   if [ "$BIND" != 127.0.0.1 ] && [ "$BIND" != localhost ] && [ ! -f "$STATE/viewer-auth.json" ]; then
     set_password
   fi
-  write_unit inkling-duet "Inkling Duet viewer and agent" "$BIN_DIR/inkling-duet"
+  write_unit inkling-duet "Inkling Dots viewer and agent" "$BIN_DIR/inkling-duet"
   sudo systemctl daemon-reload
   for u in inkling-duet duet-freebuff-bridge duet-agy-bridge duet-claude-bridge duet-jcode-bridge duet-code-bridge; do
     [ -f "/etc/systemd/system/$u.service" ] && sudo systemctl enable --now "$u" && sudo systemctl restart "$u"

@@ -258,7 +258,7 @@ async fn start_session(cfg: &BridgeConfig) -> Result<Session, String> {
     std::fs::create_dir_all(&work).map_err(|e| format!("failed to create work dir: {e}"))?;
     std::fs::write(
         work.join("README.md"),
-        "Inkling Duet turn folder. Each turn-N.md is one request; answer only into reply-N.json.\n",
+        "Inkling Dots turn folder. Each turn-N.md is one request; answer only into reply-N.json.\n",
     )
     .map_err(|e| format!("failed to write README.md: {e}"))?;
 

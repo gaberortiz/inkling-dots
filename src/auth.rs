@@ -68,12 +68,12 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 /// Compute scrypt hash matching Python's `hashlib.scrypt(password, salt, n=16384, r=8, p=1, dklen=64)`.
 pub fn hash_password(password: &str, salt_hex: &str) -> Result<String, AuthenticationError> {
     let salt = hex::decode(salt_hex)
-        .map_err(|_| AuthenticationError::unauthorized("Inkling Duet", "Invalid credentials"))?;
+        .map_err(|_| AuthenticationError::unauthorized("Inkling Dots", "Invalid credentials"))?;
     let params = Params::new(14, 8, 1, 64)
-        .map_err(|_| AuthenticationError::unauthorized("Inkling Duet", "Invalid parameters"))?;
+        .map_err(|_| AuthenticationError::unauthorized("Inkling Dots", "Invalid parameters"))?;
     let mut output = [0u8; 64];
     scrypt(password.as_bytes(), &salt, &params, &mut output)
-        .map_err(|_| AuthenticationError::unauthorized("Inkling Duet", "Hash failure"))?;
+        .map_err(|_| AuthenticationError::unauthorized("Inkling Dots", "Hash failure"))?;
     Ok(hex::encode(output))
 }
 
@@ -116,7 +116,7 @@ impl HubDesktopAuth {
     }
 
     pub fn authenticate(&self, authorization_header: Option<&str>) -> Result<(), AuthenticationError> {
-        let challenge = || AuthenticationError::unauthorized("Inkling Duet", "Authentication required");
+        let challenge = || AuthenticationError::unauthorized("Inkling Dots", "Authentication required");
         let auth = authorization_header.ok_or_else(challenge)?;
         let encoded = auth.strip_prefix("Basic ").ok_or_else(challenge)?;
         let decoded = STANDARD.decode(encoded.as_bytes()).map_err(|_| challenge())?;

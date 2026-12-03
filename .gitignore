@@ -26,3 +26,6 @@ id_ed25519*
 id_rsa*
 deploy/lamakina/inkling-duet.env
 !deploy/lamakina/inkling-duet.env.example
+
+# Locally built release archives
+release-*/

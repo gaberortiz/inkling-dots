@@ -1,12 +1,12 @@
 <#
-  Inkling Duet for Windows 10/11 (including Tiny11), through WSL2.
+  Inkling Dots for Windows 10/11 (including Tiny11), through WSL2.
 
   Double-click install.cmd, or from an admin PowerShell:  .\windows\install.ps1
   Options: -Distro InklingDuet -Backend docker|kvm -Brains freebuff,local,agy -Uninstall
 
   It: turns on WSL2, imports a private Ubuntu 24.04 distro named InklingDuet (your other
   distros are untouched), enables systemd in it, copies this folder in, runs install.sh,
-  starts WSL at logon so the services stay up, and puts an "Inkling Duet" link on the desktop.
+  starts WSL at logon so the services stay up, and puts an "Inkling Dots" link on the desktop.
 #>
 [CmdletBinding()]
 param(
@@ -21,7 +21,7 @@ $ProgressPreference = 'SilentlyContinue'
 $Repo = Split-Path -Parent $PSScriptRoot
 $RootfsUrl = 'https://cloud-images.ubuntu.com/wsl/releases/24.04/current/ubuntu-noble-wsl-amd64-wsl.rootfs.tar.gz'
 $SumsUrl = 'https://cloud-images.ubuntu.com/wsl/releases/24.04/current/SHA256SUMS'
-$TaskName = 'Inkling Duet (keep WSL running)'
+$TaskName = 'Inkling Dots (keep WSL running)'
 
 function Say($m) { Write-Host "==> $m" -ForegroundColor Cyan }
 function Die($m) { Write-Host "xx $m" -ForegroundColor Red; exit 1 }
@@ -48,9 +48,15 @@ function Invoke-Wsl([string]$User, [string]$Command) {
   if ($LASTEXITCODE -ne 0) { Die "WSL command failed ($LASTEXITCODE): $Command" }
 }
 
+# Names used before the project was renamed from Inkling Duet.
+$OldTaskName = 'Inkling Duet (keep WSL running)'
+$OldShortcut = "$([Environment]::GetFolderPath('Desktop'))\Inkling Duet.url"
+
 if ($Uninstall) {
   Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
-  Remove-Item "$([Environment]::GetFolderPath('Desktop'))\Inkling Duet.url" -ErrorAction SilentlyContinue
+  Unregister-ScheduledTask -TaskName $OldTaskName -Confirm:$false -ErrorAction SilentlyContinue
+  Remove-Item "$([Environment]::GetFolderPath('Desktop'))\Inkling Dots.url" -ErrorAction SilentlyContinue
+  Remove-Item $OldShortcut -ErrorAction SilentlyContinue
   Native { & wsl.exe --unregister $Distro }
   Say "Removed the $Distro distro, its data, the logon task and the shortcut."
   exit 0
@@ -106,7 +112,7 @@ Native { & wsl.exe --terminate $Distro 2>&1 | Out-Null }
 Start-Sleep -Seconds 3
 
 # 4. Copy this folder in (the Linux side runs from its own disk, not /mnt/c) and install.
-Say 'Copying Inkling Duet into WSL'
+Say 'Copying Inkling Dots into WSL'
 $repoFwd = $Repo -replace '\\', '/'
 $src = (Native { & wsl.exe -d $Distro -u duet -- wslpath -u "$repoFwd" } | Out-String).Trim()
 if (-not $src) { Die "Failed to translate Windows path '$Repo' via wslpath" }
@@ -116,14 +122,16 @@ Native { & wsl.exe -d $Distro -u duet -- bash -lc "cd ~/inkling-duet && ./instal
 if ($LASTEXITCODE -ne 0) { Die 'install.sh failed; rerun this script after fixing the error above.' }
 
 # 5. Keep the distro running: WSL stops idle distros, which would stop the services.
-Say 'Starting WSL at logon so Inkling Duet stays up'
+Say 'Starting WSL at logon so Inkling Dots stays up'
 $action = New-ScheduledTaskAction -Execute 'wsl.exe' -Argument "-d $Distro -u duet --exec /bin/sleep infinity"
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -Hidden
+Unregister-ScheduledTask -TaskName $OldTaskName -Confirm:$false -ErrorAction SilentlyContinue
+Remove-Item $OldShortcut -ErrorAction SilentlyContinue
 Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Settings $settings -Force | Out-Null
 Start-ScheduledTask -TaskName $TaskName
 
 $url = 'http://localhost:8815'
-"[InternetShortcut]`r`nURL=$url`r`n" | Set-Content -Encoding ASCII "$([Environment]::GetFolderPath('Desktop'))\Inkling Duet.url"
+"[InternetShortcut]`r`nURL=$url`r`n" | Set-Content -Encoding ASCII "$([Environment]::GetFolderPath('Desktop'))\Inkling Dots.url"
 Say "Done. Open $url (shortcut on your desktop)."
 Start-Process $url

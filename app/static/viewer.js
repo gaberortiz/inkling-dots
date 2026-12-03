@@ -278,7 +278,7 @@ finishTeachBtn.onclick = async () => {
     const result = await response.json();
     await refresh();
 
-    successMessage.textContent = `Saved "${result.slug}" from ${result.total_steps} demonstrated steps. Ask Duet to follow it by name.`;
+    successMessage.textContent = `Saved "${result.slug}" from ${result.total_steps} demonstrated steps. Ask Dots to follow it by name.`;
     successSkillSlug.textContent = `learned/${result.slug}`;
 
     successModal.hidden = false;

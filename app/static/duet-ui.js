@@ -243,10 +243,11 @@ $('#task-new').onsubmit = async (e) => {
   catch (err) { toast(err.message); }
 };
 
-const chatTabs = [[$('#tab-chat'), $('#chat-pane')], [$('#tab-tasks'), $('#tasks-pane')], [$('#tab-vault'), $('#vault-pane')], [$('#tab-connections'), $('#connections-pane')], [$('#tab-setup'), $('#setup-pane')]];
+const chatTabs = [[$('#tab-chat'), $('#chat-pane')], [$('#tab-tasks'), $('#tasks-pane')], [$('#tab-vault'), $('#vault-pane')], [$('#tab-memory'), $('#memory-pane')], [$('#tab-connections'), $('#connections-pane')], [$('#tab-setup'), $('#setup-pane')]];
 $('#tab-chat').onclick = () => { setTabs(chatTabs, $('#tab-chat')); lastKey = ''; refreshChat(); };
 $('#tab-tasks').onclick = () => { setTabs(chatTabs, $('#tab-tasks')); refreshTasks(); };
 $('#tab-vault').onclick = () => { setTabs(chatTabs, $('#tab-vault')); refreshVault(); };
+$('#tab-memory').onclick = () => { setTabs(chatTabs, $('#tab-memory')); refreshMemory(); };
 $('#tab-connections').onclick = () => { setTabs(chatTabs, $('#tab-connections')); refreshConnections(); };
 $('#tab-setup').onclick = () => { setTabs(chatTabs, $('#tab-setup')); refreshSetup(); };
 
@@ -554,6 +555,65 @@ $('#vault-form').onsubmit = async (e) => {
     $('#vault-form').reset();
     syncVaultFields();
     refreshVault();
+  } catch (err) { toast(err.message); }
+};
+
+// ---------- Memory ----------
+const memoryList = $('#memory-list'), memoryEmpty = $('#memory-empty'), memoryFilter = $('#memory-filter');
+const MEMORY_LABELS = { preference: 'preference', site_quirk: 'site quirk', workflow: 'workflow', mistake: 'mistake' };
+let memoryItems = [];
+
+function renderMemory() {
+  const q = memoryFilter.value.trim().toLowerCase();
+  const shown = q
+    ? memoryItems.filter((m) => [m.category, m.subject, m.lesson].join(' ').toLowerCase().includes(q))
+    : memoryItems;
+  memoryList.innerHTML = '';
+  memoryEmpty.hidden = shown.length > 0;
+  memoryEmpty.textContent = memoryItems.length && !shown.length
+    ? 'No lessons match that filter.'
+    : 'Nothing learned yet. Duet saves preferences, site quirks and workflows here as it works, and reads them back on later runs.';
+  for (const item of shown) {
+    const li = el('li', 'vault-item');
+    const head = el('div', 'vault-item-head');
+    head.append(el('span', 'vault-kind-tag', MEMORY_LABELS[item.category] || item.category));
+    if (item.subject) head.append(el('strong', 'vault-item-label', item.subject));
+    const body = el('div', 'memory-lesson', item.lesson);
+    const when = item.updated_at ? new Date(item.updated_at * 1000).toLocaleDateString() : '';
+    const meta = el('div', 'vault-item-meta', [`used ${item.uses}×`, when && `last ${when}`].filter(Boolean).join(' · '));
+    const actions = el('div', 'vault-item-actions');
+    const delBtn = el('button', 'btn danger small', 'Forget');
+    delBtn.type = 'button';
+    delBtn.onclick = async () => {
+      try { await api(`/api/memory/${encodeURIComponent(item.id)}`, { method: 'DELETE' }); refreshMemory(); }
+      catch (err) { toast(err.message); }
+    };
+    actions.append(delBtn);
+    li.append(head, body, meta, actions);
+    memoryList.append(li);
+  }
+}
+
+async function refreshMemory() {
+  let data;
+  try { data = await api('/api/memory'); } catch (err) { toast(err.message); return; }
+  memoryItems = data.items || [];
+  const badge = $('#memory-count');
+  badge.textContent = String(memoryItems.length);
+  badge.hidden = !memoryItems.length;
+  renderMemory();
+}
+memoryFilter.oninput = renderMemory;
+
+$('#memory-form').onsubmit = async (e) => {
+  e.preventDefault();
+  const lesson = $('#memory-lesson').value.trim();
+  if (!lesson) return;
+  const body = { category: $('#memory-category').value, subject: $('#memory-subject').value.trim(), lesson };
+  try {
+    await api('/api/memory', { method: 'POST', body });
+    $('#memory-subject').value = ''; $('#memory-lesson').value = '';
+    refreshMemory();
   } catch (err) { toast(err.message); }
 };
 

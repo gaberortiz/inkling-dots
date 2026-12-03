@@ -1,0 +1,42 @@
+name: release
+# Push a tag like v0.2.0 to build the Linux binaries and attach them to a GitHub release.
+# Unpack the archive in a checkout and ./install.sh uses the prebuilt binaries in target/release
+# instead of compiling.
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+env:
+  CARGO_TERM_COLOR: always
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: test
+        run: cargo test --locked --all-targets
+      - name: build
+        run: cargo build --locked --release
+      - name: package
+        id: pkg
+        run: |
+          name="inkling-duet-${GITHUB_REF_NAME}-x86_64-linux"
+          bins="inkling-duet duet-agy-bridge duet-claude-bridge duet-jcode-bridge duet-freebuff-bridge duet-code-bridge fetch-novnc"
+          mkdir -p "dist/target/release"
+          for b in $bins; do install -m 755 "target/release/$b" "dist/target/release/$b"; done
+          tar -C dist -czf "$name.tar.gz" target
+          sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+      - name: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --generate-notes --verify-tag \
+            "${{ steps.pkg.outputs.name }}.tar.gz" "${{ steps.pkg.outputs.name }}.tar.gz.sha256"

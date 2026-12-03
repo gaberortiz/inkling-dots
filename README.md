@@ -12,7 +12,9 @@ doing it once on screen.
                                                 │  turn loop, takeover lease, checkpoints
                                                 ├─ local     llama.cpp (Inkling-2-Mini, vision + tools)
                                                 ├─ freebuff  DeepSeek V4.1 Flash through Freebuff  (duet-freebuff-bridge)
-                                                └─ agy       Gemini / Claude through Antigravity CLI (duet-agy-bridge)
+                                                ├─ agy       Gemini / Claude through Antigravity CLI (duet-agy-bridge)
+                                                ├─ claude    Claude Code CLI on your Claude plan     (duet-claude-bridge)
+                                                └─ jcode     J-Code lightweight harness              (duet-jcode-bridge)
 ```
 
 ## What you can do
@@ -46,7 +48,7 @@ WSL distros are not touched. Remove everything with `windows\install.ps1 -Uninst
 git clone <this repo> inkling-duet && cd inkling-duet
 ./install.sh                       # Docker desktop + Freebuff brain
 ./install.sh --backend kvm         # the desktop as a KVM VM instead
-./install.sh --brains freebuff,local,agy
+./install.sh --brains freebuff,local,agy,claude,jcode
 ./install.sh --doctor              # check what is ready and what to fix
 ```
 
@@ -62,6 +64,8 @@ Pick one in the chat's **Brain** menu. `DUET_BRAINS` in `~/.config/inkling-duet/
 | `freebuff` | a free Freebuff account | DeepSeek V4.1 Flash with vision, about 15 s a step. The bridge drives the Freebuff terminal app in a hidden tmux pane and selects the model from its `/model` picker (`FREEBUFF_MODEL`). Freebuff is ad-supported; its ads still render in that pane. |
 | `local` | a GPU and llama.cpp | Inkling-2-Mini-Uncensored, fully offline. See [`inference/`](inference/README.md). |
 | `agy` | the Antigravity CLI, signed in | Gemini 4 Hydrogen, Claude Sonnet 5.5, Claude Opus 5.5. |
+| `claude` | the Claude Code CLI, signed in to a Claude plan | Runs `claude -p` turns through `duet-claude-bridge` on port 8819. |
+| `jcode` | the `jcode` CLI on `PATH` | Runs `jcode run --json` turns through `duet-jcode-bridge` on port 8818. |
 
 Every brain gets the same tools: screenshot, click, type, keys, scroll, open app/URL, wait,
 run Python, checkpoint, and ask-the-human.

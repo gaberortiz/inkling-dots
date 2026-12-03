@@ -152,6 +152,7 @@ pub fn create_agent(cfg: &Config) -> DuetAgent {
         connections_path: Some(cfg.state_dir.join("connections.json")),
         memory_path: Some(cfg.state_dir.join("memory.json")),
         tasks_path: Some(cfg.state_dir.join("tasks.json")),
+        chat_path: Some(cfg.state_dir.join("chat.json")),
         cua_command,
     };
     DuetAgent::new(agent_cfg, Arc::new(|| lease::human_holds(None)))
@@ -886,7 +887,7 @@ async fn handle_teaching_finish(State(state): State<AppState>, req: Request<Body
     };
     drop(guard);
 
-    let saved_paths = teaching.save_skill(&[state.config.skills_dir.clone()]);
+    let saved_paths = teaching.save_skill(std::slice::from_ref(&state.config.skills_dir));
 
     let lease_state = lease::release(Some(&sess.viewer_id), None, false);
     Json(json!({

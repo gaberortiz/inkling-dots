@@ -3,7 +3,7 @@
 #
 #   ./install.sh                     everything, Docker desktop, Freebuff brain (the easy path)
 #   ./install.sh --backend kvm       the desktop as a KVM VM instead of a container
-#   ./install.sh --brains freebuff,local,agy
+#   ./install.sh --brains freebuff,local,agy,claude,jcode
 #   ./install.sh --bind 0.0.0.0      listen beyond localhost (asks for a viewer password)
 #   ./install.sh --code              also run remote coding sessions (Claude Code, Codex…) from the web UI
 #   ./install.sh --set-password      (re)set the viewer password
@@ -86,6 +86,12 @@ doctor() {
   fi
   case ,${DUET_BRAINS:-}, in *,agy,*)
     check "antigravity bridge" "curl -fsS http://127.0.0.1:8816/health" "sudo systemctl restart duet-agy-bridge" ;; esac
+  case ,${DUET_BRAINS:-}, in *,claude,*)
+    check "claude plan bridge" "curl -fsS http://127.0.0.1:${CLAUDE_BRIDGE_PORT:-8819}/health" "sudo systemctl restart duet-claude-bridge"
+    check "claude CLI" "command -v claude || test -x $HOME/.local/bin/claude" "install Claude Code and run: claude (sign in once)" ;; esac
+  case ,${DUET_BRAINS:-}, in *,jcode,*)
+    check "j-code bridge" "curl -fsS http://127.0.0.1:${JCODE_BRIDGE_PORT:-8818}/health" "sudo systemctl restart duet-jcode-bridge"
+    check "jcode CLI" "command -v jcode || test -x $HOME/.local/bin/jcode" "install jcode onto PATH" ;; esac
   return $ok
 }
 
@@ -114,7 +120,7 @@ UNIT
 }
 
 uninstall() {
-  for u in inkling-duet duet-freebuff-bridge duet-agy-bridge duet-code-bridge; do
+  for u in inkling-duet duet-freebuff-bridge duet-agy-bridge duet-claude-bridge duet-jcode-bridge duet-code-bridge; do
     sudo systemctl disable --now "$u" 2>/dev/null || true
     sudo rm -f "/etc/systemd/system/$u.service"
   done
@@ -194,6 +200,16 @@ install() {
     command -v agy >/dev/null || warn "agy (Antigravity CLI) is not on PATH; the agy brain will error until it is installed and signed in."
     write_unit duet-agy-bridge "Antigravity CLI brain bridge for Inkling Duet" "$BIN_DIR/duet-agy-bridge"
     ;; esac
+  case ,$BRAINS, in *,claude,*)
+    command -v claude >/dev/null || [ -x "$HOME/.local/bin/claude" ] \
+      || warn "claude (Claude Code CLI) is not on PATH; the claude brain will error until it is installed and signed in."
+    write_unit duet-claude-bridge "Claude Plan CLI bridge for Inkling Duet" "$BIN_DIR/duet-claude-bridge"
+    ;; esac
+  case ,$BRAINS, in *,jcode,*)
+    command -v jcode >/dev/null || [ -x "$HOME/.local/bin/jcode" ] \
+      || warn "jcode is not on PATH; the jcode brain will error until it is installed."
+    write_unit duet-jcode-bridge "J-Code lightweight harness bridge for Inkling Duet" "$BIN_DIR/duet-jcode-bridge"
+    ;; esac
   [ -n "$CODE" ] || CODE=$( [ -n "$(env_get DUET_CODE_URL)" ] && echo 1 )
   if [ -n "$CODE" ]; then
     env_set DUET_CODE_URL http://127.0.0.1:8829
@@ -207,7 +223,7 @@ install() {
   fi
   write_unit inkling-duet "Inkling Duet viewer and agent" "$BIN_DIR/inkling-duet"
   sudo systemctl daemon-reload
-  for u in inkling-duet duet-freebuff-bridge duet-agy-bridge duet-code-bridge; do
+  for u in inkling-duet duet-freebuff-bridge duet-agy-bridge duet-claude-bridge duet-jcode-bridge duet-code-bridge; do
     [ -f "/etc/systemd/system/$u.service" ] && sudo systemctl enable --now "$u" && sudo systemctl restart "$u"
   done
 

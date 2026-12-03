@@ -296,6 +296,8 @@ select:disabled { opacity: .55; cursor: default; }
 .vault-item-head { display: flex; align-items: center; gap: 0.5rem; }
 .vault-kind-tag { font-size: 0.7rem; text-transform: uppercase; padding: 0.1rem 0.4rem; border-radius: 4px; background: rgba(120,160,255,0.15); }
 .vault-item-meta { font-size: 0.82rem; opacity: 0.8; word-break: break-word; }
+.memory-lesson { font-size: 0.9rem; line-height: 1.4; white-space: pre-wrap; word-break: break-word; }
+#memory-filter { width: 100%; }
 .vault-revealed { margin: 0.25rem 0; padding: 0.45rem; border-radius: 6px; background: rgba(0,0,0,0.3); font-size: 0.8rem; white-space: pre-wrap; word-break: break-all; }
 .vault-item-actions { display: flex; gap: 0.4rem; }
 

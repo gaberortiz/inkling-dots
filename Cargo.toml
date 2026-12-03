@@ -2,6 +2,7 @@
 name = "inkling-duet"
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
 description = "Authenticated desktop viewer, control lease, and AI agent bridge for Inkling Duet"
 
 [[bin]]

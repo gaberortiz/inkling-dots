@@ -437,7 +437,7 @@ fn parse_sessions_output(raw: &str) -> Vec<SessionInfo> {
             exited: parts[5] == "1",
         });
     }
-    out.sort_by(|a, b| b.activity.cmp(&a.activity));
+    out.sort_by_key(|a| std::cmp::Reverse(a.activity));
     out
 }
 

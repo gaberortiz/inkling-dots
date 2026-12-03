@@ -94,6 +94,8 @@ pub struct AgentConfig {
     pub connections_path: Option<PathBuf>,
     pub memory_path: Option<PathBuf>,
     pub tasks_path: Option<PathBuf>,
+    /// Where the main chat thread is saved. `None` keeps chat in memory only.
+    pub chat_path: Option<PathBuf>,
     pub cua_command: Vec<String>,
 }
 
@@ -120,6 +122,7 @@ impl Default for AgentConfig {
             connections_path: None,
             memory_path: None,
             tasks_path: None,
+            chat_path: None,
             cua_command: Vec::new(),
         }
     }
@@ -1137,6 +1140,7 @@ pub struct DuetAgent {
     connections: Arc<ConnectionStore>,
     memory: Arc<MemoryStore>,
     tasks_file: PathBuf,
+    chat_file: Option<PathBuf>,
 }
 
 fn load_tasks_from_disk(path: &PathBuf) -> HashMap<String, Run> {
@@ -1156,12 +1160,35 @@ fn load_tasks_from_disk(path: &PathBuf) -> HashMap<String, Run> {
 }
 
 fn save_tasks_to_disk(path: &PathBuf, tasks: &HashMap<String, Run>) {
+    write_private_json(path, tasks);
+}
+
+/// Load the saved chat thread. A turn that was running when the server stopped is marked
+/// interrupted, and a model that is no longer offered falls back to the default.
+fn load_chat_from_disk(path: &PathBuf, models: &[ModelInfo], default_model: &str) -> Option<Run> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    let mut chat = serde_json::from_str::<Run>(&raw).ok()?;
+    if chat.kind != RunKind::Chat {
+        return None;
+    }
+    if chat.status.is_active() {
+        chat.add_event("system", "Interrupted by restart — send a message to continue.");
+    }
+    chat.status = RunStatus::Idle;
+    if !models.iter().any(|m| m.id == chat.model) {
+        chat.model = default_model.to_string();
+        chat.reset_bridge();
+    }
+    Some(chat)
+}
+
+fn write_private_json<T: Serialize + ?Sized>(path: &PathBuf, value: &T) {
     use std::os::unix::fs::PermissionsExt;
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
         let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
     }
-    let Ok(data) = serde_json::to_string_pretty(tasks) else {
+    let Ok(data) = serde_json::to_string(value) else {
         return;
     };
     let tmp = path.with_extension("json.tmp");
@@ -1176,7 +1203,11 @@ impl DuetAgent {
     pub fn new(config: AgentConfig, human_holds: LeaseCheckFn) -> Self {
         let models = available_models(&config.brains, &config.local_model);
         let default_m = default_model(&config.default_brain, &models, &config.local_model);
-        let chat = Run::new(RunKind::Chat, "", default_m);
+        let chat_file = config.chat_path.clone();
+        let chat = chat_file
+            .as_ref()
+            .and_then(|p| load_chat_from_disk(p, &models, &default_m))
+            .unwrap_or_else(|| Run::new(RunKind::Chat, "", default_m));
         let (event_tx, _) = broadcast::channel(256);
         let vault_path = config
             .vault_path
@@ -1216,6 +1247,13 @@ impl DuetAgent {
             connections,
             memory,
             tasks_file,
+            chat_file,
+        }
+    }
+
+    fn save_chat(&self, chat: &Run) {
+        if let Some(path) = &self.chat_file {
+            write_private_json(path, chat);
         }
     }
 
@@ -1298,6 +1336,7 @@ impl DuetAgent {
             event: evt,
         });
 
+        self.save_chat(&guard.chat);
         let handle = self.spawn_run(RunKind::Chat, "chat".to_string());
         guard.chat.handle = Some(handle);
 
@@ -1332,6 +1371,7 @@ impl DuetAgent {
         guard.chat.suggestions.clear();
         guard.chat.reset_bridge();
         guard.chat.status = RunStatus::Idle;
+        self.save_chat(&guard.chat);
         let _ = self.event_tx.send(AgentBroadcast::StatusChanged {
             run_id: "chat".to_string(),
             status: RunStatus::Idle,
@@ -1601,8 +1641,9 @@ impl DuetAgent {
                 status,
             });
         }
-        if kind == RunKind::Task {
-            save_tasks_to_disk(&self.tasks_file, &guard.tasks);
+        match kind {
+            RunKind::Task => save_tasks_to_disk(&self.tasks_file, &guard.tasks),
+            RunKind::Chat => self.save_chat(&guard.chat),
         }
     }
 
@@ -2011,7 +2052,7 @@ impl DuetAgent {
         &self,
         model: &str,
         sys_prompt: &str,
-        messages: &mut Vec<Value>,
+        messages: &mut [Value],
         conv_id: Option<&str>,
         sent_count: usize,
     ) -> Result<LlmTurnOutput, AgentError> {
@@ -2539,6 +2580,7 @@ struct LlmTurnOutput {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn test_split_suggestions() {
@@ -2736,6 +2778,49 @@ mod tests {
             agent.get_task(&summary.id).await,
             Err(AgentError::TaskNotFound)
         ));
+    }
+
+    #[tokio::test]
+    async fn test_chat_persists_across_restart_and_clear() {
+        let dir = std::env::temp_dir().join(format!("inkling_chat_test_{}", Uuid::new_v4()));
+        let chat_path = dir.join("chat.json");
+        let cfg = AgentConfig {
+            chat_path: Some(chat_path.clone()),
+            tasks_path: Some(dir.join("tasks.json")),
+            ..Default::default()
+        };
+        let agent = DuetAgent::new(cfg.clone(), Arc::new(|| false));
+        {
+            let mut guard = agent.inner.write().await;
+            guard.chat.messages.push(json!({"role": "user", "content": "open the mail"}));
+            guard.chat.add_event("user", "open the mail");
+            guard.chat.model = "agy:not-offered-anymore".to_string();
+            guard.chat.status = RunStatus::Running;
+            agent.save_chat(&guard.chat);
+        }
+        let mode = std::fs::metadata(&chat_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+
+        let reloaded = DuetAgent::new(cfg.clone(), Arc::new(|| false));
+        {
+            let guard = reloaded.inner.read().await;
+            assert_eq!(guard.chat.status, RunStatus::Idle);
+            assert_eq!(guard.chat.messages.len(), 1);
+            assert_eq!(guard.chat.events[0].text, "open the mail");
+            assert!(guard.chat.events.last().unwrap().text.contains("Interrupted by restart"));
+            assert!(reloaded.available_models.iter().any(|m| m.id == guard.chat.model));
+        }
+
+        reloaded.clear_chat().await;
+        let fresh = DuetAgent::new(cfg, Arc::new(|| false));
+        assert!(fresh.inner.read().await.chat.events.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_chat_not_persisted_without_path() {
+        let agent = DuetAgent::new(AgentConfig::default(), Arc::new(|| false));
+        assert!(agent.chat_file.is_none());
     }
 
     #[tokio::test]

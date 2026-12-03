@@ -106,6 +106,7 @@
           <button class="tab" role="tab" id="tab-chat" aria-selected="true" aria-controls="chat-pane">Chat</button>
           <button class="tab" role="tab" id="tab-tasks" aria-selected="false" aria-controls="tasks-pane">Tasks <span id="task-count" class="count-badge" hidden></span></button>
           <button class="tab" role="tab" id="tab-vault" aria-selected="false" aria-controls="vault-pane">Vault</button>
+          <button class="tab" role="tab" id="tab-memory" aria-selected="false" aria-controls="memory-pane">Memory <span id="memory-count" class="count-badge" hidden></span></button>
           <button class="tab" role="tab" id="tab-connections" aria-selected="false" aria-controls="connections-pane">Connections</button>
           <button class="tab" role="tab" id="tab-setup" aria-selected="false" aria-controls="setup-pane">Setup</button>
         </div>
@@ -203,6 +204,26 @@
           </form>
           <ul id="vault-list" class="vault-list"></ul>
           <div id="vault-empty" class="duet-empty">Store logins, cards, and personal context here. Duet sees a masked index and can look up entries when needed.</div>
+        </div>
+      </div>
+      <div id="memory-pane" class="pane" role="tabpanel" aria-labelledby="tab-memory" hidden>
+        <div class="vault-wrap">
+          <form id="memory-form" class="vault-form">
+            <div class="vault-row">
+              <select id="memory-category" aria-label="Lesson type">
+                <option value="preference">Preference</option>
+                <option value="site_quirk">Site quirk</option>
+                <option value="workflow">Workflow</option>
+                <option value="mistake">Mistake</option>
+              </select>
+              <input id="memory-subject" placeholder="Subject (site, app or topic)">
+            </div>
+            <textarea id="memory-lesson" rows="2" placeholder="What Duet should remember, e.g. Always use the work Gmail for receipts" required></textarea>
+            <button class="btn primary small" type="submit">Remember</button>
+          </form>
+          <input id="memory-filter" type="search" placeholder="Filter lessons" aria-label="Filter lessons">
+          <ul id="memory-list" class="vault-list"></ul>
+          <div id="memory-empty" class="duet-empty">Nothing learned yet. Duet saves preferences, site quirks and workflows here as it works, and reads them back on later runs.</div>
         </div>
       </div>
       <div id="connections-pane" class="pane" role="tabpanel" aria-labelledby="tab-connections" hidden>

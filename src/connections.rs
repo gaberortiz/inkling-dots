@@ -29,29 +29,23 @@ pub enum ConnectionError {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 pub enum ConnectionKind {
+    #[default]
     Mcp,
     Connector,
 }
 
-impl Default for ConnectionKind {
-    fn default() -> Self {
-        Self::Mcp
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 pub enum McpTransport {
+    #[default]
     Stdio,
     Http,
 }
 
-impl Default for McpTransport {
-    fn default() -> Self {
-        Self::Stdio
-    }
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ConnectionEntry {

@@ -28,17 +28,14 @@ pub enum VaultError {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 pub enum VaultKind {
     Login,
     Card,
+    #[default]
     Context,
 }
 
-impl Default for VaultKind {
-    fn default() -> Self {
-        Self::Context
-    }
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct VaultEntry {

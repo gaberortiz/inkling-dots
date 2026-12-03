@@ -110,7 +110,7 @@ Say 'Copying Inkling Duet into WSL'
 $repoFwd = $Repo -replace '\\', '/'
 $src = (Native { & wsl.exe -d $Distro -u duet -- wslpath -u "$repoFwd" } | Out-String).Trim()
 if (-not $src) { Die "Failed to translate Windows path '$Repo' via wslpath" }
-Invoke-Wsl duet "rm -rf ~/inkling-duet.new && cp -r '$src' ~/inkling-duet.new && rm -rf ~/inkling-duet/.venv ~/inkling-duet.new/target/debug && mkdir -p ~/inkling-duet && cp -rT ~/inkling-duet.new ~/inkling-duet && rm -rf ~/inkling-duet.new && chmod +x ~/inkling-duet/install.sh"
+Invoke-Wsl duet "rm -rf ~/inkling-duet.new && cp -r '$src' ~/inkling-duet.new && rm -rf ~/inkling-duet/.venv ~/inkling-duet.new/target/debug && mkdir -p ~/inkling-duet && cp --remove-destination -rT ~/inkling-duet.new ~/inkling-duet && rm -rf ~/inkling-duet.new && chmod +x ~/inkling-duet/install.sh"
 Say 'Running install.sh inside WSL (this takes a while the first time)'
 Native { & wsl.exe -d $Distro -u duet -- bash -lc "cd ~/inkling-duet && ./install.sh --backend $Backend --brains $Brains" }
 if ($LASTEXITCODE -ne 0) { Die 'install.sh failed; rerun this script after fixing the error above.' }

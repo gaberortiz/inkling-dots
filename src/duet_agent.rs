@@ -1350,7 +1350,14 @@ impl DuetAgent {
     /// Stop the active chat run (`POST /api/duet/stop`).
     pub async fn stop_chat(&self) {
         let mut guard = self.inner.write().await;
-        Self::stop_run(&mut guard.chat);
+        let was_active = Self::stop_run(&mut guard.chat);
+        let stuck = matches!(
+            guard.chat.status,
+            RunStatus::Running | RunStatus::Waiting | RunStatus::PausedHuman
+        );
+        if was_active || stuck {
+            self.finish_stopped(&mut guard, RunKind::Chat, "chat");
+        }
     }
 
     /// Stop all active chat and background task runs cleanly.
@@ -1546,7 +1553,10 @@ impl DuetAgent {
             }
             "stop" => {
                 let run = guard.tasks.get_mut(tid).ok_or(AgentError::TaskNotFound)?;
-                Self::stop_run(run);
+                if Self::stop_run(run) {
+                    self.finish_stopped(&mut guard, RunKind::Task, tid);
+                }
+                let run = guard.tasks.get(tid).ok_or(AgentError::TaskNotFound)?;
                 let summary = run.summary();
                 save_tasks_to_disk(&self.tasks_file, &guard.tasks);
                 Ok(TaskActionResponse {
@@ -1596,12 +1606,53 @@ impl DuetAgent {
         }
     }
 
-    fn stop_run(run: &mut Run) {
+    /// Request cancellation and abort the run's task. Returns true if a live task was aborted.
+    fn stop_run(run: &mut Run) -> bool {
         run.cancel_requested = true;
         if let Some(ref handle) = run.handle {
             if !handle.is_finished() {
                 handle.abort();
+                return true;
             }
+        }
+        false
+    }
+
+    /// Aborting a run drops its loop mid-await, so the loop's own end-of-run cleanup
+    /// never executes. Do that cleanup here: release the desktop holder, reset status,
+    /// log "Stopped.", broadcast, and persist. Without this the UI stays stuck on "running".
+    fn finish_stopped(&self, guard: &mut AgentInner, kind: RunKind, run_id: &str) {
+        if guard.holder_id.as_deref() == Some(run_id) {
+            guard.holder_id = None;
+            guard.holder_title = None;
+        }
+        let run = match kind {
+            RunKind::Chat => Some(&mut guard.chat),
+            RunKind::Task => guard.tasks.get_mut(run_id),
+        };
+        let Some(r) = run else { return };
+        r.handle = None;
+        let status = match kind {
+            RunKind::Chat => RunStatus::Idle,
+            RunKind::Task => {
+                r.result = "Stopped.".to_string();
+                RunStatus::Failed
+            }
+        };
+        r.status = status;
+        r.updated = unix_now();
+        let evt = r.add_event("system", "Stopped.");
+        let _ = self.event_tx.send(AgentBroadcast::Event {
+            run_id: run_id.to_string(),
+            event: evt,
+        });
+        let _ = self.event_tx.send(AgentBroadcast::StatusChanged {
+            run_id: run_id.to_string(),
+            status,
+        });
+        match kind {
+            RunKind::Chat => self.save_chat(&guard.chat),
+            RunKind::Task => save_tasks_to_disk(&self.tasks_file, &guard.tasks),
         }
     }
 

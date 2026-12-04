@@ -16,6 +16,8 @@ llama.cpp build with `qwen4_moe` support (ggml-org/llama.cpp#33626). From
 [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) take both
 `UD-IQ3_XXS` shards (28.7 GB) and `mmproj-F16.gguf` (saved as `mmproj-Qwen4-35B-A3B-F16.gguf`). To offer
 both models in the Brain menu, list them: `DUET_MODEL=Inkling-2-Mini-Uncensored,Qwen4-35B-A3B`.
+Keep its preset's thinking off (`reasoning = off`, `reasoning-effort = off`): Dots sends
+`enable_thinking=false`, and Qwen4's template rejects any request where the two settings disagree.
 
 Lessons learned on LaMakina:
 - A global `--reasoning off` made Inkling loop on an empty thinking block whenever tools were present;

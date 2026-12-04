@@ -11,6 +11,12 @@ llama.cpp built with `GGML_VULKAN=ON` (or CUDA/ROCm), about 23 tok/s on a 12 GB 
 
 Inside WSL, a GPU build needs the WSL GPU driver; without one, use the Freebuff brain.
 
+**Qwen4-35B-A3B** (35B MoE, 3B active, vision) is the second local option in `preset.ini`. It needs a
+llama.cpp build with `qwen4_moe` support (ggml-org/llama.cpp#33626). From
+[unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) take both
+`UD-IQ3_XXS` shards (28.7 GB) and `mmproj-F16.gguf` (saved as `mmproj-Qwen4-35B-A3B-F16.gguf`). To offer
+both models in the Brain menu, list them: `DUET_MODEL=Inkling-2-Mini-Uncensored,Qwen4-35B-A3B`.
+
 Lessons learned on LaMakina:
 - A global `--reasoning off` made Inkling loop on an empty thinking block whenever tools were present;
   the per-model `reasoning = auto` above fixes it.

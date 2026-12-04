@@ -148,15 +148,29 @@ pub struct ModelInfo {
     pub label: String,
 }
 
+/// The local model ids in `DUET_MODEL`, which may list several separated by commas
+/// (all served by the same llama.cpp router). The first one is the local default.
+pub fn local_model_ids(local_model: &str) -> Vec<String> {
+    local_model
+        .split(',')
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
 /// Return the models offered by each brain.
 pub fn brain_models(local_model: &str) -> HashMap<&'static str, Vec<ModelInfo>> {
     let mut map = HashMap::new();
     map.insert(
         "local",
-        vec![ModelInfo {
-            id: local_model.to_string(),
-            label: format!("{local_model} · local"),
-        }],
+        local_model_ids(local_model)
+            .into_iter()
+            .map(|id| ModelInfo {
+                label: format!("{id} · local"),
+                id,
+            })
+            .collect(),
     );
     map.insert(
         "freebuff",
@@ -261,7 +275,8 @@ pub fn default_model(default_brain: &str, available: &[ModelInfo], local_model: 
     available
         .first()
         .map(|m| m.id.clone())
-        .unwrap_or_else(|| local_model.to_string())
+        .or_else(|| local_model_ids(local_model).into_iter().next())
+        .unwrap_or_default()
 }
 
 /// OpenAI-compatible tool schemas for the desktop agent.
@@ -3068,6 +3083,19 @@ mod tests {
         let claude_models = available_models(&["claude".to_string()], "MyModel");
         assert_eq!(claude_models.len(), 3);
         assert_eq!(claude_models[0].id, "claude:sonnet");
+    }
+
+    #[test]
+    fn test_several_local_models() {
+        let brains = vec!["local".to_string(), "freebuff".to_string()];
+        let list = " Inkling-2-Mini-Uncensored , Qwen4-35B-A3B,, ";
+        let models = available_models(&brains, list);
+        let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, vec!["Inkling-2-Mini-Uncensored", "Qwen4-35B-A3B", "freebuff:deepseek"]);
+        assert_eq!(models[1].label, "Qwen4-35B-A3B · local");
+        assert_eq!(brain_of("Qwen4-35B-A3B"), "local");
+        assert_eq!(default_model("", &models, list), "Inkling-2-Mini-Uncensored");
+        assert_eq!(default_model("", &[], list), "Inkling-2-Mini-Uncensored");
     }
 
     struct MockMcp {

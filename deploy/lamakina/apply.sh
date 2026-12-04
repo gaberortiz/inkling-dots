@@ -6,7 +6,9 @@ set -euo pipefail
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 DEST=/opt/agent-hub/vm-viewer
 ENV=/etc/inkling-dots.env
-[ -f "$ENV" ] || { echo "Create $ENV first (see deploy/lamakina/inkling-dots.env.example)" >&2; exit 1; }
+# Carry an install from before the rename (inkling-duet) over to the new env file name.
+[ -f "$ENV" ] || ! sudo test -f /etc/inkling-duet.env || sudo cp -p /etc/inkling-duet.env "$ENV"
+sudo test -f "$ENV" || { echo "Create $ENV first (see deploy/lamakina/inkling-dots.env.example)" >&2; exit 1; }
 
 export PATH="$HOME/.cargo/bin:$PATH"
 cargo build --release --manifest-path "$REPO/Cargo.toml"
@@ -18,6 +20,8 @@ sudo install -m 755 "$REPO/target/release/inkling-dots" "$DEST/inkling-dots"
 cd "$REPO/app"
 sudo install -m 644 static/index.html static/style.css static/viewer.js static/duet-ui.js static/login.html static/login.css static/login.js "$DEST/static/"
 sudo install -d /etc/systemd/system/agent-hub-desktop-viewer.service.d
+# The pre-rename drop-in sorts after inkling-dots.conf and would keep starting the old binary.
+sudo rm -f /etc/systemd/system/agent-hub-desktop-viewer.service.d/inkling-duet.conf
 printf '[Service]\nEnvironmentFile=%s\nExecStart=\nExecStart=%s/inkling-dots\n' "$ENV" "$DEST" | sudo tee /etc/systemd/system/agent-hub-desktop-viewer.service.d/inkling-dots.conf >/dev/null
 
 # Freebuff bridge as your user (it reads your Freebuff sign-in from ~/.config/manicode).

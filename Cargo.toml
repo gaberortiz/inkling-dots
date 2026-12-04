@@ -1,12 +1,12 @@
 [package]
-name = "inkling-duet"
+name = "inkling-dots"
 version = "0.2.0"
 edition = "2021"
 license = "MIT"
 description = "Authenticated desktop viewer, control lease, and AI agent bridge for Inkling Dots"
 
 [[bin]]
-name = "inkling-duet"
+name = "inkling-dots"
 path = "src/main.rs"
 
 [[bin]]

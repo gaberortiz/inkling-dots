@@ -6,7 +6,7 @@ in, pass a code, fix something), hand back, and it carries on. You can also teac
 doing it once on screen.
 
 ```
- browser ── http://localhost:8815 ──► inkling-duet ── noVNC stream ──► desktop (Docker container or KVM VM)
+ browser ── http://localhost:8815 ──► inkling-dots ── noVNC stream ──► desktop (Docker container or KVM VM)
                                           │                                  Xfce · Chrome · cua-driver
                                           └─► DuetAgent ── MCP ─────────────┘
                                                 │  turn loop, takeover lease, checkpoints
@@ -36,15 +36,15 @@ You need one free API key. OpenRouter is the easiest; add more later so Dots has
 1. **Install.** Windows: double-click `windows\install.cmd`. Linux: `./install.sh`. (Details in [Install](#install).)
 2. **Get a free key.** Sign up at [openrouter.ai](https://openrouter.ai/settings/keys) and create a key. No card needed.
 3. **Paste it in.** Open the settings file:
-   - Windows: open PowerShell, type `wsl -d InklingDuet`, press Enter, then run `nano ~/.config/inkling-duet/duet.env`
-   - Linux: `nano ~/.config/inkling-duet/duet.env`
+   - Windows: open PowerShell, type `wsl -d InklingDots`, press Enter, then run `nano ~/.config/inkling-dots/duet.env`
+   - Linux: `nano ~/.config/inkling-dots/duet.env`
 
    Add these two lines, then save (Ctrl-O, Enter, Ctrl-X):
    ```sh
    OPENROUTER_API_KEY=sk-or-paste-yours-here
    DUET_DEFAULT_BRAIN=free:auto
    ```
-4. **Restart:** `sudo systemctl restart inkling-duet`
+4. **Restart:** `sudo systemctl restart inkling-dots`
 5. **Open** <http://localhost:8815>, pick **Free · auto-switch** in the Brain menu, and give Dots a task.
 
 **Want more free options?** Add any of these keys the same way. Each one shows up in the Brain menu by
@@ -105,8 +105,10 @@ Both use the model `auto`. They rely on free tiers you sign up for yourself, so 
 
 ## Install
 
-The project was renamed from Inkling Duet. Files, services and folders keep the old `inkling-duet` names,
-so existing installs keep working without changes.
+The project was renamed from Inkling Duet. Running `./install.sh` on an existing install moves
+`~/.config/inkling-duet` and `~/.local/share/inkling-duet` to the new `inkling-dots` names and replaces the old
+`inkling-duet` service. On Windows the installer creates a new `InklingDots` distro; remove the old `InklingDuet` one
+with `wsl --unregister InklingDuet` once you no longer need it. The `duet-*` bridge services and `DUET_*` settings keep their names.
 
 ### Windows 10 or 11 (Tiny11 works too)
 
@@ -114,7 +116,7 @@ so existing installs keep working without changes.
 2. Double-click `windows\install.cmd` and accept the admin prompt.
 
 It turns on WSL2 (one restart the first time; setup resumes after you sign in), imports a private
-Ubuntu 24.04 distro called `InklingDuet`, runs the Linux installer inside it, starts it at logon,
+Ubuntu 24.04 distro called `InklingDots`, runs the Linux installer inside it, starts it at logon,
 and puts an **Inkling Dots** link on your desktop that opens <http://localhost:8815>. Your other
 WSL distros are not touched. Remove everything with `windows\install.ps1 -Uninstall`.
 
@@ -133,7 +135,7 @@ Then open <http://localhost:8815>. The first run asks you to sign in to Freebuff
 
 ## Brains
 
-Pick one in the chat's **Brain** menu. `DUET_BRAINS` in `~/.config/inkling-duet/duet.env` sets which of the bridge brains appear;
+Pick one in the chat's **Brain** menu. `DUET_BRAINS` in `~/.config/inkling-dots/duet.env` sets which of the bridge brains appear;
 the free cloud brains appear when their key is set.
 
 | Brain | Needs | Notes |
@@ -166,8 +168,8 @@ The VM's SSH keys are generated per install; none are stored in this repository.
 
 ## Settings
 
-`install.sh` writes `~/.config/inkling-duet/duet.env` from [`.env.example`](.env.example). Change it and run
-`sudo systemctl restart inkling-duet`. Highlights:
+`install.sh` writes `~/.config/inkling-dots/duet.env` from [`.env.example`](.env.example). Change it and run
+`sudo systemctl restart inkling-dots`. Highlights:
 
 - `DUET_BIND_HOST=127.0.0.1` needs no password. Any other address requires one: `./install.sh --set-password`.
 - `DUET_PUBLIC_HOSTS` lists the `host:port` names the browser may use (add a LAN or Tailscale name).
@@ -204,6 +206,6 @@ graphify-out/         knowledge graph of this repository
 - `./install.sh --doctor` lists each part as ready or what to run.
 - A free brain says *rate limit* or *quota*: pick **Free · auto-switch** and add a second key so it has somewhere to go.
 - A free brain errors about images or tools: that model can't see screenshots or call tools. Choose another with `DUET_<NAME>_MODELS`.
-- Logs: `sudo journalctl -u inkling-duet -f`, `sudo journalctl -u duet-freebuff-bridge -f`.
+- Logs: `sudo journalctl -u inkling-dots -f`, `sudo journalctl -u duet-freebuff-bridge -f`.
 - Watch the Freebuff pane live: `tmux ls`, then `tmux attach -t fb-…` (detach with Ctrl-b d).
-- Black screen: `docker logs inkling-duet-desktop` (or the VM's `/var/log/cloud-init-output.log`).
+- Black screen: `docker logs inkling-dots-desktop` (or the VM's `/var/log/cloud-init-output.log`).

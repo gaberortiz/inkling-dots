@@ -11,10 +11,24 @@
 #   ./install.sh --uninstall         stop and remove the services (keeps your data)
 set -euo pipefail
 REPO=$(cd "$(dirname "$0")" && pwd)
-CONF_DIR=$HOME/.config/inkling-duet
+CONF_DIR=$HOME/.config/inkling-dots
 ENV_FILE=$CONF_DIR/duet.env
-STATE=$HOME/.local/share/inkling-duet
+STATE=$HOME/.local/share/inkling-dots
 BIN_DIR=$REPO/target/release
+
+# Move an install made before the rename from Inkling Duet to Inkling Dots.
+migrate_old_names() {
+  local old_conf=$HOME/.config/inkling-duet old_state=$HOME/.local/share/inkling-duet
+  [ -d "$old_conf" ] && [ ! -e "$CONF_DIR" ] && mv "$old_conf" "$CONF_DIR"
+  [ -d "$old_state" ] && [ ! -e "$STATE" ] && mv "$old_state" "$STATE"
+  if [ -f /etc/systemd/system/inkling-duet.service ]; then
+    sudo systemctl disable --now inkling-duet 2>/dev/null || true
+    sudo rm -f /etc/systemd/system/inkling-duet.service
+    sudo systemctl daemon-reload
+  fi
+  docker rm -f inkling-duet-desktop 2>/dev/null || true
+  return 0
+}
 BACKEND='' BRAINS='' BIND='' CODE='' ACTION=install
 
 say()  { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
@@ -44,8 +58,8 @@ env_set() {
 
 set_password() {
   say "Set the viewer login (username duet)"
-  [ -x "$BIN_DIR/inkling-duet" ] || die "Build first with: cargo build --release"
-  "$BIN_DIR/inkling-duet" --set-password "$STATE/viewer-auth.json" --user duet
+  [ -x "$BIN_DIR/inkling-dots" ] || die "Build first with: cargo build --release"
+  "$BIN_DIR/inkling-dots" --set-password "$STATE/viewer-auth.json" --user duet
 }
 
 need_systemd() {
@@ -68,12 +82,12 @@ doctor() {
   local port=${DUET_BIND_PORT:-8815}
   echo "Inkling Dots doctor"
   check "config $ENV_FILE" "test -f $ENV_FILE" "run ./install.sh"
-  check "inkling-duet binary" "test -x $BIN_DIR/inkling-duet" "run ./install.sh"
+  check "inkling-dots binary" "test -x $BIN_DIR/inkling-dots" "run ./install.sh"
   check "noVNC" "test -f $REPO/app/static/novnc/core/rfb.js" "run ./install.sh"
-  check "viewer service" "systemctl is-active inkling-duet" "sudo journalctl -u inkling-duet -n 50"
-  check "viewer answers on :$port" "curl -fsS http://127.0.0.1:$port/health" "sudo journalctl -u inkling-duet -n 50"
+  check "viewer service" "systemctl is-active inkling-dots" "sudo journalctl -u inkling-dots -n 50"
+  check "viewer answers on :$port" "curl -fsS http://127.0.0.1:$port/health" "sudo journalctl -u inkling-dots -n 50"
   case ${DUET_TRANSPORT:-docker} in
-    docker) check "desktop container" "docker exec inkling-duet-desktop test -S /home/hermes/.agent-desktop/rfb.sock" "cd desktop && docker compose -f docker/compose.yml up -d --build" ;;
+    docker) check "desktop container" "docker exec inkling-dots-desktop test -S /home/hermes/.agent-desktop/rfb.sock" "cd desktop && docker compose -f docker/compose.yml up -d --build" ;;
     ssh) check "desktop VM over ssh" "ssh -F /dev/null -i $STATE/vm_access/guest_access -o BatchMode=yes -o UserKnownHostsFile=$STATE/vm_access/known_hosts ${DUET_SSH_TARGET:-x} test -S /home/hermes/.agent-desktop/rfb.sock" "desktop/kvm/create-vm.sh" ;;
   esac
   case ,${DUET_BRAINS:-freebuff}, in *,freebuff,*)
@@ -129,12 +143,12 @@ UNIT
 }
 
 undo_install() {
-  for u in inkling-duet duet-freebuff-bridge duet-agy-bridge duet-claude-bridge duet-jcode-bridge duet-code-bridge; do
+  for u in inkling-dots duet-freebuff-bridge duet-agy-bridge duet-claude-bridge duet-jcode-bridge duet-code-bridge; do
     sudo systemctl disable --now "$u" 2>/dev/null || true
     sudo rm -f "/etc/systemd/system/$u.service"
   done
   sudo systemctl daemon-reload
-  docker rm -f inkling-duet-desktop 2>/dev/null || true
+  docker rm -f inkling-dots-desktop 2>/dev/null || true
   say "Services removed. Your config ($CONF_DIR) and data ($STATE) are kept."
 }
 
@@ -159,7 +173,7 @@ do_install() {
   sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${pkgs[@]}"
 
   export PATH="$HOME/.cargo/bin:$PATH"
-  if [ -x "$BIN_DIR/inkling-duet" ] && [ -x "$BIN_DIR/fetch-novnc" ]; then
+  if [ -x "$BIN_DIR/inkling-dots" ] && [ -x "$BIN_DIR/fetch-novnc" ]; then
     say "Using prebuilt Rust binaries in $BIN_DIR"
   else
     if ! command -v cargo >/dev/null; then
@@ -173,7 +187,9 @@ do_install() {
   fi
   [ -f "$REPO/app/static/novnc/core/rfb.js" ] || (cd "$REPO" && "$BIN_DIR/fetch-novnc")
 
+  migrate_old_names
   mkdir -p "$STATE" "$CONF_DIR"; chmod 700 "$STATE"
+  [ -f "$ENV_FILE" ] && sed -i "s/inkling-duet/inkling-dots/g" "$ENV_FILE"
   [ -f "$ENV_FILE" ] || install -m 600 "$REPO/.env.example" "$ENV_FILE"
   env_set DUET_BACKEND "$BACKEND"
   env_set DUET_BRAINS "$BRAINS"
@@ -230,9 +246,9 @@ do_install() {
   if [ "$BIND" != 127.0.0.1 ] && [ "$BIND" != localhost ] && [ ! -f "$STATE/viewer-auth.json" ]; then
     set_password
   fi
-  write_unit inkling-duet "Inkling Dots viewer and agent" "$BIN_DIR/inkling-duet"
+  write_unit inkling-dots "Inkling Dots viewer and agent" "$BIN_DIR/inkling-dots"
   sudo systemctl daemon-reload
-  for u in inkling-duet duet-freebuff-bridge duet-agy-bridge duet-claude-bridge duet-jcode-bridge duet-code-bridge; do
+  for u in inkling-dots duet-freebuff-bridge duet-agy-bridge duet-claude-bridge duet-jcode-bridge duet-code-bridge; do
     [ -f "/etc/systemd/system/$u.service" ] && sudo systemctl enable --now "$u" && sudo systemctl restart "$u"
   done
 
@@ -257,6 +273,6 @@ do_install() {
 case $ACTION in
   install) do_install ;;
   doctor) doctor ;;
-  password) set_password; sudo systemctl restart inkling-duet 2>/dev/null || true ;;
+  password) set_password; sudo systemctl restart inkling-dots 2>/dev/null || true ;;
   uninstall) uninstall ;;
 esac

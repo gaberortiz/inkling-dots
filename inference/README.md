@@ -7,9 +7,17 @@ llama.cpp built with `GGML_VULKAN=ON` (or CUDA/ROCm), about 23 tok/s on a 12 GB 
 1. Build llama.cpp from master (it has the Inkling parser and looped-MoE support).
 2. Put the two GGUF files where `preset.ini` points, or edit the paths.
 3. `llama-server --models-preset preset.ini --models-max 1 --host 127.0.0.1 --port 8084 --jinja`
-4. In `~/.config/inkling-duet/duet.env`: `DUET_BRAINS=local,freebuff` and restart `inkling-duet`.
+4. In `~/.config/inkling-dots/duet.env`: `DUET_BRAINS=local,freebuff` and restart `inkling-dots`.
 
 Inside WSL, a GPU build needs the WSL GPU driver; without one, use the Freebuff brain.
+
+**Qwen4-35B-A3B** (35B MoE, 3B active, vision) is the second local option in `preset.ini`. It needs a
+llama.cpp build with `qwen4_moe` support (ggml-org/llama.cpp#33626). From
+[unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) take both
+`UD-IQ3_XXS` shards (28.7 GB) and `mmproj-F16.gguf` (saved as `mmproj-Qwen4-35B-A3B-F16.gguf`). To offer
+both models in the Brain menu, list them: `DUET_MODEL=Inkling-2-Mini-Uncensored,Qwen4-35B-A3B`.
+Keep its preset's thinking off (`reasoning = off`, `reasoning-effort = off`): Dots sends
+`enable_thinking=false`, and Qwen4's template rejects any request where the two settings disagree.
 
 Lessons learned on LaMakina:
 - A global `--reasoning off` made Inkling loop on an empty thinking block whenever tools were present;

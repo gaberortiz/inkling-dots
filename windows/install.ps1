@@ -2,18 +2,18 @@
   Inkling Dots for Windows 10/11 (including Tiny11), through WSL2.
 
   Double-click install.cmd, or from an admin PowerShell:  .\windows\install.ps1
-  Options: -Distro InklingDuet -Backend docker|kvm -Brains freebuff,local,agy -Uninstall
+  Options: -Distro InklingDots -Backend docker|kvm -Brains freebuff,local,agy -Uninstall
 
-  It: turns on WSL2, imports a private Ubuntu 24.04 distro named InklingDuet (your other
+  It: turns on WSL2, imports a private Ubuntu 24.04 distro named InklingDots (your other
   distros are untouched), enables systemd in it, copies this folder in, runs install.sh,
   starts WSL at logon so the services stay up, and puts an "Inkling Dots" link on the desktop.
 #>
 [CmdletBinding()]
 param(
-  [string]$Distro = 'InklingDuet',
+  [string]$Distro = 'InklingDots',
   [ValidateSet('docker', 'kvm')][string]$Backend = 'docker',
   [string]$Brains = 'freebuff',
-  [string]$InstallRoot = "$env:LOCALAPPDATA\InklingDuet",
+  [string]$InstallRoot = "$env:LOCALAPPDATA\InklingDots",
   [switch]$Uninstall
 )
 $ErrorActionPreference = 'Stop'
@@ -74,7 +74,7 @@ if ($LASTEXITCODE -ne 0) {
   $resume = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" -Distro $Distro -Backend $Backend -Brains $Brains"
   $runOnce = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce'
   if (-not (Test-Path $runOnce)) { New-Item -Path $runOnce -Force | Out-Null }  # absent on Tiny11 and other trimmed builds
-  New-ItemProperty -Path $runOnce -Name 'InklingDuetSetup' -Value $resume -Force | Out-Null
+  New-ItemProperty -Path $runOnce -Name 'InklingDotsSetup' -Value $resume -Force | Out-Null
   Say 'Restart Windows to finish turning on WSL2; setup continues by itself after you sign in.'
   exit 0
 }
@@ -116,9 +116,9 @@ Say 'Copying Inkling Dots into WSL'
 $repoFwd = $Repo -replace '\\', '/'
 $src = (Native { & wsl.exe -d $Distro -u duet -- wslpath -u "$repoFwd" } | Out-String).Trim()
 if (-not $src) { Die "Failed to translate Windows path '$Repo' via wslpath" }
-Invoke-Wsl duet "rm -rf ~/inkling-duet.new && cp -r '$src' ~/inkling-duet.new && rm -rf ~/inkling-duet/.venv ~/inkling-duet.new/target/debug && mkdir -p ~/inkling-duet && cp --remove-destination -rT ~/inkling-duet.new ~/inkling-duet && rm -rf ~/inkling-duet.new && chmod +x ~/inkling-duet/install.sh"
+Invoke-Wsl duet "rm -rf ~/inkling-dots.new && cp -r '$src' ~/inkling-dots.new && rm -rf ~/inkling-dots/.venv ~/inkling-dots.new/target/debug && mkdir -p ~/inkling-dots && cp --remove-destination -rT ~/inkling-dots.new ~/inkling-dots && rm -rf ~/inkling-dots.new && chmod +x ~/inkling-dots/install.sh"
 Say 'Running install.sh inside WSL (this takes a while the first time)'
-Native { & wsl.exe -d $Distro -u duet -- bash -lc "cd ~/inkling-duet && ./install.sh --backend $Backend --brains $Brains" }
+Native { & wsl.exe -d $Distro -u duet -- bash -lc "cd ~/inkling-dots && ./install.sh --backend $Backend --brains $Brains" }
 if ($LASTEXITCODE -ne 0) { Die 'install.sh failed; rerun this script after fixing the error above.' }
 
 # 5. Keep the distro running: WSL stops idle distros, which would stop the services.

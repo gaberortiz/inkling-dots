@@ -159,7 +159,7 @@ pub fn create_agent(cfg: &Config) -> DuetAgent {
     DuetAgent::new(agent_cfg, Arc::new(|| lease::human_holds(None)))
 }
 
-/// Build the full `axum::Router` for the inkling-duet viewer and API.
+/// Build the full `axum::Router` for the inkling-dots viewer and API.
 pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/", get(handle_index))

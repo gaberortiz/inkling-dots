@@ -93,7 +93,10 @@ Both use the model `auto`. They rely on free tiers you sign up for yourself, so 
   answer it, try again, or check it off. The chat waits its turn while a task holds the desktop.
   Before a task is marked ready, a **work checker** looks at the request, the steps taken, the final answer and a fresh
   screenshot. If the job is not finished, it sends the task back once with the reason; if it is still not finished, the
-  task waits for you under *Needs input*. Set `DUET_CHECKER` to `off`, or to a model id to check with a different brain.
+  task waits for you under *Needs input*. It runs on the cheapest model of each free provider you have a key for (Gemini
+  Flash Lite, GPT-4.1 mini, Llama 4 Scout, OpenRouter's free router, FreeLLMAPI...), so it never spends the task brain's
+  usage; with no free provider set up the check is skipped. `DUET_CHECKER=same` checks with the task's own brain, `off`
+  turns it off, and a model id picks one brain.
   A **loop guard** watches for the same action repeated with the same arguments: on the third time in eight actions it
   tells the brain to try something else, and on the fifth it stops the run and leaves it for you.
 - **Remote coding sessions.** The **Code** tab starts Claude Code, Codex, Freebuff, opencode or Gemini CLI in a project folder on

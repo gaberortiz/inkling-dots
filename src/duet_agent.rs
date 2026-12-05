@@ -152,7 +152,8 @@ pub struct AgentConfig {
     /// Where the main chat thread is saved. `None` keeps chat in memory only.
     pub chat_path: Option<PathBuf>,
     pub cua_command: Vec<String>,
-    /// Work checker for background tasks: "off", "" (the task's own model) or a model id.
+    /// Work checker for background tasks: "free" (cheap models on the free providers),
+    /// "same" (the task's own model), "off", or a model id.
     pub checker: String,
     /// How many times the checker may send a task back before leaving it for the human.
     pub check_retries: usize,
@@ -2595,10 +2596,16 @@ impl DuetAgent {
             let tail = actions.len().saturating_sub(30);
             (r.model.clone(), r.progress.clone(), actions[tail..].to_vec())
         };
-        let model = if self.config.checker.is_empty() {
-            task_model
-        } else {
-            self.config.checker.clone()
+        let free = self.config.checker == "free";
+        if free && !self.config.providers.iter().any(|p| p.enabled) {
+            return CheckVerdict::Unknown(
+                "no free provider is set up (add a key such as GEMINI_API_KEY or OPENROUTER_API_KEY)".to_string(),
+            );
+        }
+        let model = match self.config.checker.as_str() {
+            "free" => "free:check".to_string(),
+            "same" | "" => task_model,
+            other => other.to_string(),
         };
 
         let task_text = goal_msgs
@@ -2637,8 +2644,13 @@ impl DuetAgent {
         }
 
         let mut msgs = vec![json!({ "role": "user", "content": content })];
-        let res = self.call_llm(&model, CHECK_PROMPT, &mut msgs, None, 0).await;
-        self.note_usage(&model, res.as_ref().err().map(|e| e.to_string()));
+        let res = if free {
+            self.call_free_chain(CHECK_PROMPT, &msgs, true).await
+        } else {
+            let res = self.call_llm(&model, CHECK_PROMPT, &mut msgs, None, 0).await;
+            self.note_usage(&model, res.as_ref().err().map(|e| e.to_string()));
+            res
+        };
         match res {
             Ok(out) if !out.content.trim().is_empty() => parse_verdict(&out.content),
             Ok(_) => CheckVerdict::Unknown(format!("{model} gave no verdict")),
@@ -2682,6 +2694,16 @@ impl DuetAgent {
         sys_prompt: &str,
         messages: &[Value],
     ) -> Result<LlmTurnOutput, AgentError> {
+        self.call_free_chain(sys_prompt, messages, false).await
+    }
+
+    /// Walk the enabled free providers. `cheap` uses each one's check model instead of its first.
+    async fn call_free_chain(
+        &self,
+        sys_prompt: &str,
+        messages: &[Value],
+        cheap: bool,
+    ) -> Result<LlmTurnOutput, AgentError> {
         use std::sync::atomic::Ordering;
         let enabled: Vec<&Provider> = self.config.providers.iter().filter(|p| p.enabled).collect();
         if enabled.is_empty() {
@@ -2694,7 +2716,12 @@ impl DuetAgent {
         for i in 0..enabled.len() {
             let idx = (start + i) % enabled.len();
             let p = enabled[idx];
-            let Some((model, _)) = p.models.first() else { continue };
+            let model = if cheap {
+                Some(&p.check_model).filter(|m| !m.is_empty())
+            } else {
+                p.models.first().map(|(m, _)| m)
+            };
+            let Some(model) = model else { continue };
             match self
                 .call_openai(&p.url, &p.api_key, model, false, sys_prompt, messages)
                 .await
@@ -3625,6 +3652,7 @@ mod tests {
             needs_key: true,
             models: vec![("m".to_string(), "M".to_string())],
             enabled: true,
+            check_model: "m".to_string(),
         };
         let dir = std::env::temp_dir().join(format!("duet-free-{}", Uuid::new_v4()));
         let agent = DuetAgent::new(
@@ -3687,7 +3715,7 @@ mod tests {
                         if is_check { st.1.next() } else { st.0.next() }.unwrap_or("PASS: out of script")
                     };
                     if is_check {
-                        seen.lock().unwrap().push(body["messages"][1]["content"].to_string());
+                        seen.lock().unwrap().push(format!("model={} {}", body["model"], body["messages"][1]["content"]));
                     }
                     // `CALL` makes the worker repeat one fixed scroll, the way a stuck model does.
                     if reply == "CALL" {
@@ -3733,6 +3761,15 @@ for line in sys.stdin:
         checker: Vec<&'static str>,
         retries: usize,
     ) -> (RunDetail, Vec<String>) {
+        run_checked_task_with("same", worker, checker, retries).await
+    }
+
+    async fn run_checked_task_with(
+        checker_mode: &str,
+        worker: Vec<&'static str>,
+        checker: Vec<&'static str>,
+        retries: usize,
+    ) -> (RunDetail, Vec<String>) {
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
         let url = scripted_llm(worker, checker, seen.clone()).await;
         let dir = std::env::temp_dir().join(format!("duet-check-{}", Uuid::new_v4()));
@@ -3748,10 +3785,11 @@ for line in sys.stdin:
                     needs_key: true,
                     models: vec![("m".to_string(), "M".to_string())],
                     enabled: true,
+                    check_model: "cheap".to_string(),
                 }],
                 work_dir: dir.clone(),
                 cua_command: fake_desktop(&dir),
-                checker: String::new(),
+                checker: checker_mode.to_string(),
                 check_retries: retries,
                 ..Default::default()
             },
@@ -3850,5 +3888,14 @@ for line in sys.stdin:
         assert_eq!(scrolls, LOOP_STOP_AT);
         assert!(detail.events.iter().any(|e| e.text.starts_with("Repeating the same step")));
         assert!(seen.is_empty(), "the checker must not run after a loop stop");
+    }
+
+    #[tokio::test]
+    async fn free_checker_uses_the_cheap_model() {
+        let (detail, seen) =
+            run_checked_task_with("free", vec!["Submitted."], vec!["PASS: the page says Thank you."], 1).await;
+        assert_eq!(detail.summary.status, RunStatus::Ready);
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0].starts_with("model=\"cheap\""), "{}", seen[0]);
     }
 }

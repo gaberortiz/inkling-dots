@@ -21,6 +21,8 @@ pub struct ProviderSpec {
     pub signup: &'static str,
     /// (model, label) offered by default. Pick models with vision and tool calling.
     pub models: &'static [(&'static str, &'static str)],
+    /// Cheapest model with vision, used by the work checker. Empty means the first of `models`.
+    pub check_model: &'static str,
 }
 
 pub const PROVIDERS: &[ProviderSpec] = &[
@@ -32,6 +34,7 @@ pub const PROVIDERS: &[ProviderSpec] = &[
         needs_key: true,
         signup: "https://openrouter.ai/settings/keys",
         models: &[("openrouter/free", "Best free model")],
+        check_model: "openrouter/free",
     },
     ProviderSpec {
         id: "gemini",
@@ -44,6 +47,7 @@ pub const PROVIDERS: &[ProviderSpec] = &[
             ("gemini-flash-latest", "Gemini Flash"),
             ("gemini-flash-lite-latest", "Gemini Flash Lite"),
         ],
+        check_model: "gemini-flash-lite-latest",
     },
     ProviderSpec {
         id: "groq",
@@ -53,6 +57,7 @@ pub const PROVIDERS: &[ProviderSpec] = &[
         needs_key: true,
         signup: "https://console.groq.com/keys",
         models: &[("meta-llama/llama-4-scout-17b-16e-instruct", "Llama 4 Scout")],
+        check_model: "meta-llama/llama-4-scout-17b-16e-instruct",
     },
     ProviderSpec {
         id: "github",
@@ -62,6 +67,7 @@ pub const PROVIDERS: &[ProviderSpec] = &[
         needs_key: true,
         signup: "https://github.com/settings/personal-access-tokens",
         models: &[("openai/gpt-4.1-mini", "GPT-4.1 mini"), ("openai/gpt-4.1", "GPT-4.1")],
+        check_model: "openai/gpt-4.1-mini",
     },
     ProviderSpec {
         id: "mistral",
@@ -71,6 +77,7 @@ pub const PROVIDERS: &[ProviderSpec] = &[
         needs_key: true,
         signup: "https://console.mistral.ai/api-keys",
         models: &[("mistral-small-latest", "Mistral Small")],
+        check_model: "mistral-small-latest",
     },
     ProviderSpec {
         id: "nvidia",
@@ -80,6 +87,7 @@ pub const PROVIDERS: &[ProviderSpec] = &[
         needs_key: true,
         signup: "https://build.nvidia.com/settings/api-keys",
         models: &[("meta/llama-4-maverick-17b-128e-instruct", "Llama 4 Maverick")],
+        check_model: "",
     },
     ProviderSpec {
         id: "freellmapi",
@@ -89,6 +97,7 @@ pub const PROVIDERS: &[ProviderSpec] = &[
         needs_key: true,
         signup: "https://github.com/tashfeenahmed/freellmapi",
         models: &[("auto", "Auto router")],
+        check_model: "auto",
     },
     ProviderSpec {
         id: "omniroute",
@@ -98,6 +107,7 @@ pub const PROVIDERS: &[ProviderSpec] = &[
         needs_key: true,
         signup: "https://github.com/diegosouzapw/OmniRoute",
         models: &[("auto", "Auto router")],
+        check_model: "auto",
     },
     ProviderSpec {
         id: "ollama",
@@ -107,6 +117,7 @@ pub const PROVIDERS: &[ProviderSpec] = &[
         needs_key: false,
         signup: "https://ollama.com/download",
         models: &[("qwen3-vl:8b", "Qwen3-VL 8B")],
+        check_model: "",
     },
     ProviderSpec {
         id: "custom",
@@ -116,6 +127,7 @@ pub const PROVIDERS: &[ProviderSpec] = &[
         needs_key: false,
         signup: "",
         models: &[],
+        check_model: "",
     },
 ];
 
@@ -135,6 +147,8 @@ pub struct Provider {
     pub models: Vec<(String, String)>,
     /// Shown in the Brain menu and tried by the Free (auto) brain.
     pub enabled: bool,
+    /// Model the work checker uses on this provider (`DUET_<ID>_CHECK_MODEL` overrides it).
+    pub check_model: String,
 }
 
 impl Provider {
@@ -183,6 +197,11 @@ where
             let enabled = !url.is_empty()
                 && !models.is_empty()
                 && (listed || has_key || (spec.id == "custom" && !get("DUET_CUSTOM_URL").is_empty()));
+            let check_model = Some(get(&format!("DUET_{upper}_CHECK_MODEL")))
+                .filter(|s| !s.is_empty())
+                .or_else(|| Some(spec.check_model.to_string()).filter(|s| !s.is_empty()))
+                .or_else(|| models.first().map(|(m, _)| m.clone()))
+                .unwrap_or_default();
             Provider {
                 id: spec.id.to_string(),
                 label: spec.label.to_string(),
@@ -192,6 +211,7 @@ where
                 needs_key: spec.needs_key,
                 models,
                 enabled,
+                check_model,
             }
         })
         .collect()
@@ -217,6 +237,19 @@ mod tests {
         assert_eq!(or.model_id(&or.models[0].0), "openrouter:openrouter/free");
         assert!(!ps.iter().find(|p| p.id == "groq").unwrap().enabled);
         assert!(!ps.iter().find(|p| p.id == "custom").unwrap().enabled);
+        assert_eq!(or.check_model, "openrouter/free");
+    }
+
+    #[test]
+    fn check_models_are_cheap_and_overridable() {
+        let ps = load_providers(
+            env(&[("GEMINI_API_KEY", "g"), ("DUET_GROQ_CHECK_MODEL", "small"), ("DUET_NVIDIA_MODELS", "a,b")]),
+            &[],
+        );
+        let get = |id: &str| ps.iter().find(|p| p.id == id).unwrap().check_model.clone();
+        assert_eq!(get("gemini"), "gemini-flash-lite-latest");
+        assert_eq!(get("groq"), "small");
+        assert_eq!(get("nvidia"), "a");
     }
 
     #[test]

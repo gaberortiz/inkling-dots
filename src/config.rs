@@ -60,7 +60,7 @@ pub struct Config {
     pub freebuff_model: String,
     /// OpenAI-compatible cloud and router brains (`src/providers.rs`).
     pub providers: Vec<crate::providers::Provider>,
-    /// Background work checker: "off", "" (each task's own model) or a model id.
+    /// Background work checker: "free" (default), "same" (each task's own model), "off" or a model id.
     pub checker: String,
     /// Times the checker may send a background task back before leaving it for the human.
     pub check_retries: usize,
@@ -196,8 +196,8 @@ where
     let default_brain = env_or("DUET_DEFAULT_BRAIN", "");
     let freebuff_model = env_or("FREEBUFF_MODEL", "");
     let providers = crate::providers::load_providers(&get_env, &brains);
-    let checker = match env_or("DUET_CHECKER", "").trim() {
-        "" | "on" | "same" => String::new(),
+    let checker = match env_or("DUET_CHECKER", "free").trim() {
+        "" | "on" | "free" => "free".to_string(),
         v if v.eq_ignore_ascii_case("off") => "off".to_string(),
         v => v.to_string(),
     };

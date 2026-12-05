@@ -60,6 +60,10 @@ pub struct Config {
     pub freebuff_model: String,
     /// OpenAI-compatible cloud and router brains (`src/providers.rs`).
     pub providers: Vec<crate::providers::Provider>,
+    /// Background work checker: "off", "" (each task's own model) or a model id.
+    pub checker: String,
+    /// Times the checker may send a background task back before leaving it for the human.
+    pub check_retries: usize,
 
     // Working directories and sockets
     pub work_dir: PathBuf,
@@ -192,6 +196,12 @@ where
     let default_brain = env_or("DUET_DEFAULT_BRAIN", "");
     let freebuff_model = env_or("FREEBUFF_MODEL", "");
     let providers = crate::providers::load_providers(&get_env, &brains);
+    let checker = match env_or("DUET_CHECKER", "").trim() {
+        "" | "on" | "same" => String::new(),
+        v if v.eq_ignore_ascii_case("off") => "off".to_string(),
+        v => v.to_string(),
+    };
+    let check_retries: usize = env_or("DUET_CHECK_RETRIES", "1").trim().parse().unwrap_or(1);
 
     let work_dir = PathBuf::from(env_or(
         "DUET_WORK_DIR",
@@ -252,6 +262,8 @@ where
         default_brain,
         freebuff_model,
         providers,
+        checker,
+        check_retries,
         work_dir,
         skills_dir,
         agent_sock,

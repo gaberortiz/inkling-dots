@@ -61,6 +61,49 @@ pub const TASK_PROMPT: &str = "\
 This is a background task: nobody is watching the chat. Work it through to completion autonomously.
 Verify your final state on screen, save any reusable lesson with remember_lesson, and only pause via ask_human for 2FA, CAPTCHA, missing credentials, or an explicit user decision.";
 
+/// System prompt for the work checker that reviews a background task before it is marked done.
+pub const CHECK_PROMPT: &str = "\
+You are the work checker for Inkling Dots. Another agent just said it finished a background task on a desktop (1280x800).
+You get the task, its progress notes, its recent actions, its final answer, and a screenshot of the desktop now.
+Judge only whether the task was actually done. Do not call tools and do not do the work yourself.
+- PASS when the screen or the answer shows the task done, or when the task had nothing to show on screen and the answer is plausible.
+- FAIL when part of the task is missing, the screen contradicts the answer, the answer is a guess, or the agent gave up.
+Reply with one line, starting with PASS or FAIL, then a colon and one short reason. Example: `FAIL: the form is filled in but was never submitted.`";
+
+/// Start of the note the checker sends back to the worker; never counted as a human message.
+const CHECK_PREFIX: &str = "Work check";
+
+/// How the checker judged a finished background task.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CheckVerdict {
+    Pass(String),
+    Fail(String),
+    /// The checker could not be asked or gave no usable answer.
+    Unknown(String),
+}
+
+/// Read the checker's `PASS: reason` / `FAIL: reason` reply.
+pub fn parse_verdict(text: &str) -> CheckVerdict {
+    for line in text.lines() {
+        let line = line.trim().trim_matches(|c: char| c == '*' || c == '`' || c == '#').trim();
+        let head = line.get(..4).unwrap_or("");
+        let pass = if head.eq_ignore_ascii_case("pass") {
+            true
+        } else if head.eq_ignore_ascii_case("fail") {
+            false
+        } else {
+            continue;
+        };
+        let rest = &line[4..];
+        let reason = rest
+            .trim_start_matches(|c: char| c == ':' || c == '-' || c == '*' || c.is_whitespace())
+            .trim()
+            .to_string();
+        return if pass { CheckVerdict::Pass(reason) } else { CheckVerdict::Fail(reason) };
+    }
+    CheckVerdict::Unknown(format!("no PASS or FAIL in: {}", truncate_chars(text.trim(), 160)))
+}
+
 /// Callback returning `true` when a human viewer currently holds the desktop lease.
 pub type LeaseCheckFn = Arc<dyn Fn() -> bool + Send + Sync>;
 
@@ -109,6 +152,10 @@ pub struct AgentConfig {
     /// Where the main chat thread is saved. `None` keeps chat in memory only.
     pub chat_path: Option<PathBuf>,
     pub cua_command: Vec<String>,
+    /// Work checker for background tasks: "off", "" (the task's own model) or a model id.
+    pub checker: String,
+    /// How many times the checker may send a task back before leaving it for the human.
+    pub check_retries: usize,
 }
 
 impl Default for AgentConfig {
@@ -137,6 +184,8 @@ impl Default for AgentConfig {
             tasks_path: None,
             chat_path: None,
             cua_command: Vec::new(),
+            checker: "off".to_string(),
+            check_retries: 1,
         }
     }
 }
@@ -826,13 +875,72 @@ pub fn split_suggestions(text: &str) -> (String, Vec<String>) {
 /// Replace `image_url` blocks with placeholders in all but the last `keep_last` image messages.
 const CHECKPOINT_PREFIX: &str = "Checkpoint completed";
 
+/// Start of the note the loop guard sends the worker; never counted as a human message.
+const LOOP_PREFIX: &str = "Loop check";
+/// How many recent action calls the loop guard looks back over.
+pub const LOOP_WINDOW: usize = 8;
+/// Identical calls within the window that earn a warning.
+pub const LOOP_NUDGE_AT: usize = 3;
+/// Identical calls within the window, after the warning, that stop the run.
+pub const LOOP_STOP_AT: usize = 5;
+
+/// What the loop guard wants done about the call it was just shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoopAction {
+    Continue,
+    /// Run the call, then warn the worker that it is repeating itself.
+    Nudge(usize),
+    /// Do not run the call; stop the run.
+    Stop(usize),
+}
+
+/// Spots a worker making the same tool call with the same arguments over and over.
+/// Looking at the screen (`get_desktop_state`) and waiting are not counted.
+#[derive(Debug, Default)]
+pub struct LoopGuard {
+    recent: std::collections::VecDeque<String>,
+    warned: bool,
+}
+
+impl LoopGuard {
+    pub fn record(&mut self, name: &str, args: &Value) -> LoopAction {
+        if matches!(name, "get_desktop_state" | "wait" | "checkpoint" | "ask_human") {
+            return LoopAction::Continue;
+        }
+        let sig = format!("{name}{args}");
+        self.recent.push_back(sig.clone());
+        if self.recent.len() > LOOP_WINDOW {
+            self.recent.pop_front();
+        }
+        let n = self.recent.iter().filter(|s| **s == sig).count();
+        if self.warned && n >= LOOP_STOP_AT {
+            LoopAction::Stop(n)
+        } else if !self.warned && n >= LOOP_NUDGE_AT {
+            self.warned = true;
+            LoopAction::Nudge(n)
+        } else {
+            LoopAction::Continue
+        }
+    }
+
+    /// Forget history after a checkpoint or a fresh instruction.
+    pub fn reset(&mut self) {
+        self.recent.clear();
+        self.warned = false;
+    }
+}
+
 /// True for a plain-text user message the human wrote (not a screenshot or checkpoint note).
 fn is_human_text(m: &Value) -> bool {
     m.get("role").and_then(|v| v.as_str()) == Some("user")
         && m
             .get("content")
             .and_then(|v| v.as_str())
-            .is_some_and(|c| !c.starts_with(CHECKPOINT_PREFIX))
+            .is_some_and(|c| {
+                ![CHECKPOINT_PREFIX, CHECK_PREFIX, LOOP_PREFIX]
+                    .iter()
+                    .any(|p| c.starts_with(p))
+            })
 }
 
 /// The messages that define the current job and must survive a checkpoint reset.
@@ -2039,6 +2147,8 @@ impl DuetAgent {
 
         let mut last_reply = String::new();
         let mut asked = false;
+        let mut check_failed: Option<String> = None;
+        let mut loop_stopped: Option<String> = None;
 
         let loop_result: Result<(), AgentError> = async {
             let mut mcp = McpClient::connect(&self.config.cua_command).await?;
@@ -2054,8 +2164,11 @@ impl DuetAgent {
             let mut turn_in_phase = 0usize;
             let mut total_turns = 0usize;
             let mut finished_cleanly = false;
+            let mut checks_sent_back = 0usize;
+            let mut loop_guard = LoopGuard::default();
 
-            while turn_in_phase < MAX_TURNS && total_turns < MAX_TOTAL_TURNS {
+            'work: loop {
+            'turns: while turn_in_phase < MAX_TURNS && total_turns < MAX_TOTAL_TURNS {
                 turn_in_phase += 1;
                 total_turns += 1;
 
@@ -2171,6 +2284,7 @@ impl DuetAgent {
                     self.emit_event(kind, run_id, "thought", &content).await;
                 }
 
+                let mut loop_warning: Option<String> = None;
                 for tc in tool_calls {
                     if self.is_cancelled(kind, run_id).await {
                         break;
@@ -2191,6 +2305,36 @@ impl DuetAgent {
                         asked = true;
                     }
 
+                    match loop_guard.record(tname, &targs) {
+                        LoopAction::Continue => {}
+                        LoopAction::Nudge(n) => {
+                            loop_warning = Some(format!(
+                                "{LOOP_PREFIX}: you have made the same {tname} call {n} times in your last {LOOP_WINDOW} actions and it will give the same result. Do not repeat it. Try a different approach, or give your final answer and say what is blocking you."
+                            ));
+                        }
+                        LoopAction::Stop(n) => {
+                            let why = format!(
+                                "Stopped: kept repeating the same {tname} call ({n} times in {LOOP_WINDOW} actions) without getting anywhere."
+                            );
+                            self.emit_event(kind, run_id, "error", &why).await;
+                            let mut guard = self.inner.write().await;
+                            let run = match kind {
+                                RunKind::Chat => Some(&mut guard.chat),
+                                RunKind::Task => guard.tasks.get_mut(run_id),
+                            };
+                            if let Some(r) = run {
+                                r.messages.push(json!({
+                                    "role": "tool",
+                                    "tool_call_id": tc_id,
+                                    "content": format!("Not run: this exact call already ran {} times.", n - 1)
+                                }));
+                            }
+                            loop_stopped = Some(why);
+                            finished_cleanly = true;
+                            break 'turns;
+                        }
+                    }
+
                     if tname == "checkpoint" {
                         let summary = targs
                             .get("summary")
@@ -2201,6 +2345,7 @@ impl DuetAgent {
                         self.emit_event(kind, run_id, "system", format!("Checkpoint: {summary}"))
                             .await;
                         turn_in_phase = 0;
+                        loop_guard.reset();
 
                         let mut guard = self.inner.write().await;
                         let run = match kind {
@@ -2273,6 +2418,22 @@ impl DuetAgent {
                         }
                     }
                 }
+                if let Some(warning) = loop_warning {
+                    self.emit_event(kind, run_id, "system", "Repeating the same step; told it to try something else.")
+                        .await;
+                    let mut guard = self.inner.write().await;
+                    let run = match kind {
+                        RunKind::Chat => Some(&mut guard.chat),
+                        RunKind::Task => guard.tasks.get_mut(run_id),
+                    };
+                    if let Some(r) = run {
+                        r.messages.push(json!({ "role": "user", "content": warning }));
+                    }
+                }
+            }
+
+            if loop_stopped.is_some() {
+                break 'work;
             }
 
             if !finished_cleanly {
@@ -2283,6 +2444,66 @@ impl DuetAgent {
                     format!("Reached {total_turns} steps ({MAX_TURNS} since last checkpoint); send a follow-up to continue."),
                 )
                 .await;
+                break 'work;
+            }
+
+            // Background work checker: a second look before the task is marked done.
+            let wants_input = asked || last_reply.trim_end().ends_with('?');
+            if kind != RunKind::Task
+                || wants_input
+                || self.config.checker == "off"
+                || self.is_cancelled(kind, run_id).await
+            {
+                break 'work;
+            }
+            self.emit_event(kind, run_id, "system", "Checking the work…").await;
+            match self.check_work(run_id, &mut mcp, &goal_msgs, &last_reply).await {
+                CheckVerdict::Pass(reason) => {
+                    self.emit_event(kind, run_id, "check", format!("Checked: done. {reason}"))
+                        .await;
+                    break 'work;
+                }
+                CheckVerdict::Fail(reason) if checks_sent_back < self.config.check_retries => {
+                    checks_sent_back += 1;
+                    self.emit_event(
+                        kind,
+                        run_id,
+                        "check",
+                        format!("Checked: not done yet. {reason} Sending it back."),
+                    )
+                    .await;
+                    let mut guard = self.inner.write().await;
+                    if let Some(r) = guard.tasks.get_mut(run_id) {
+                        r.messages.push(json!({
+                            "role": "user",
+                            "content": format!(
+                                "{CHECK_PREFIX}: a reviewer compared your result with the task and says it is not finished: {reason}\nFix what is missing, check the screen with get_desktop_state, then give your final answer."
+                            )
+                        }));
+                    }
+                    drop(guard);
+                    turn_in_phase = 0;
+                    loop_guard.reset();
+                    finished_cleanly = false;
+                    last_reply.clear();
+                }
+                CheckVerdict::Fail(reason) => {
+                    self.emit_event(
+                        kind,
+                        run_id,
+                        "check",
+                        format!("Checked: still not done. {reason} Leaving it for you."),
+                    )
+                    .await;
+                    check_failed = Some(reason);
+                    break 'work;
+                }
+                CheckVerdict::Unknown(why) => {
+                    self.emit_event(kind, run_id, "system", format!("Work check skipped: {why}"))
+                        .await;
+                    break 'work;
+                }
+            }
             }
             Ok(())
         }
@@ -2310,7 +2531,15 @@ impl DuetAgent {
                             if !last_reply.is_empty() {
                                 r.result = last_reply;
                             }
-                            let needs = r.result.trim_end().ends_with('?')
+                            if let Some(why) = &loop_stopped {
+                                r.result = format!("{why} Send a follow-up to try another way.");
+                            }
+                            if let Some(reason) = &check_failed {
+                                r.result = format!("Work check: not done. {reason}\n\n{}", r.result);
+                            }
+                            let needs = check_failed.is_some()
+                                || loop_stopped.is_some()
+                                || r.result.trim_end().ends_with('?')
                                 || (asked && r.result.is_empty());
                             r.status = if needs {
                                 RunStatus::NeedsInput
@@ -2341,6 +2570,79 @@ impl DuetAgent {
                     status: r.status,
                 });
             }
+        }
+    }
+
+    /// Ask the checker model whether a finished background task really did its job.
+    async fn check_work(
+        &self,
+        run_id: &str,
+        mcp: &mut dyn McpCaller,
+        goal_msgs: &[Value],
+        last_reply: &str,
+    ) -> CheckVerdict {
+        let (task_model, progress, actions) = {
+            let guard = self.inner.read().await;
+            let Some(r) = guard.tasks.get(run_id) else {
+                return CheckVerdict::Unknown("task is gone".to_string());
+            };
+            let actions: Vec<String> = r
+                .events
+                .iter()
+                .filter(|e| matches!(e.kind.as_str(), "tool" | "error" | "check"))
+                .map(|e| format!("- {}", truncate_chars(&e.text, 200)))
+                .collect();
+            let tail = actions.len().saturating_sub(30);
+            (r.model.clone(), r.progress.clone(), actions[tail..].to_vec())
+        };
+        let model = if self.config.checker.is_empty() {
+            task_model
+        } else {
+            self.config.checker.clone()
+        };
+
+        let task_text = goal_msgs
+            .iter()
+            .filter_map(|m| m.get("content").and_then(|c| c.as_str()))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let progress_text = if progress.is_empty() {
+            "(none)".to_string()
+        } else {
+            progress.iter().map(|p| format!("- {p}")).collect::<Vec<_>>().join("\n")
+        };
+        let actions_text = if actions.is_empty() { "(none)".to_string() } else { actions.join("\n") };
+        let mut content = vec![json!({
+            "type": "text",
+            "text": format!(
+                "TASK:\n{task_text}\n\nPROGRESS NOTES:\n{progress_text}\n\nRECENT ACTIONS:\n{actions_text}\n\nFINAL ANSWER:\n{}\n\nThe desktop as it is now:",
+                if last_reply.trim().is_empty() { "(empty)" } else { last_reply }
+            )
+        })];
+        match mcp.call_tool("get_desktop_state", json!({})).await {
+            Ok(items) => {
+                for item in items {
+                    if let McpContent::Image { mime_type, data } = item {
+                        content.push(json!({
+                            "type": "image_url",
+                            "image_url": { "url": format!("data:{mime_type};base64,{data}") }
+                        }));
+                    }
+                }
+            }
+            Err(e) => content.push(json!({
+                "type": "text",
+                "text": format!("(No screenshot: {e})")
+            })),
+        }
+
+        let mut msgs = vec![json!({ "role": "user", "content": content })];
+        let res = self.call_llm(&model, CHECK_PROMPT, &mut msgs, None, 0).await;
+        self.note_usage(&model, res.as_ref().err().map(|e| e.to_string()));
+        match res {
+            Ok(out) if !out.content.trim().is_empty() => parse_verdict(&out.content),
+            Ok(_) => CheckVerdict::Unknown(format!("{model} gave no verdict")),
+            Err(e) => CheckVerdict::Unknown(format!("{model} failed: {}", truncate_chars(&e.to_string(), 200))),
         }
     }
 
@@ -3342,5 +3644,211 @@ mod tests {
         let direct = agent.call_llm("b:m", "sys", &mut msgs, None, 0).await.unwrap();
         assert_eq!(direct.content, "hello from b");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn verdicts_are_read_from_the_checker_reply() {
+        assert_eq!(parse_verdict("PASS: the page shows it"), CheckVerdict::Pass("the page shows it".into()));
+        assert_eq!(parse_verdict("**FAIL** - never submitted"), CheckVerdict::Fail("never submitted".into()));
+        assert_eq!(parse_verdict("Looking at it.\n`fail: no tab open`"), CheckVerdict::Fail("no tab open".into()));
+        assert_eq!(parse_verdict("pass"), CheckVerdict::Pass(String::new()));
+        assert!(matches!(parse_verdict("It looks fine to me"), CheckVerdict::Unknown(_)));
+        assert!(matches!(parse_verdict("paß"), CheckVerdict::Unknown(_)));
+    }
+
+    #[test]
+    fn checker_notes_are_not_human_messages() {
+        let msgs = vec![
+            json!({"role": "user", "content": "Submit the form"}),
+            json!({"role": "user", "content": format!("{CHECK_PREFIX}: not finished")}),
+        ];
+        let goals = goal_messages(RunKind::Task, &msgs);
+        assert_eq!(goals, vec![msgs[0].clone()]);
+    }
+
+    /// A fake model: the worker and the checker each answer from their own script in turn.
+    async fn scripted_llm(
+        worker: Vec<&'static str>,
+        checker: Vec<&'static str>,
+        seen: Arc<std::sync::Mutex<Vec<String>>>,
+    ) -> String {
+        use axum::{routing::post, Json, Router};
+        let state = Arc::new(std::sync::Mutex::new((worker.into_iter(), checker.into_iter())));
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move |axum::extract::Json(body): axum::extract::Json<Value>| {
+                let state = state.clone();
+                let seen = seen.clone();
+                async move {
+                    let sys = body["messages"][0]["content"].as_str().unwrap_or("").to_string();
+                    let is_check = sys.starts_with("You are the work checker");
+                    let reply = {
+                        let mut st = state.lock().unwrap();
+                        if is_check { st.1.next() } else { st.0.next() }.unwrap_or("PASS: out of script")
+                    };
+                    if is_check {
+                        seen.lock().unwrap().push(body["messages"][1]["content"].to_string());
+                    }
+                    // `CALL` makes the worker repeat one fixed scroll, the way a stuck model does.
+                    if reply == "CALL" {
+                        return Json(json!({"choices": [{"message": {"content": "", "tool_calls": [{
+                            "id": "c1", "type": "function",
+                            "function": {"name": "scroll", "arguments": "{\"direction\":\"up\",\"amount\":300}"}
+                        }]}}]}));
+                    }
+                    Json(json!({"choices": [{"message": {"content": reply}}]}))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        format!("http://{addr}/v1/chat/completions")
+    }
+
+    /// A stand-in desktop MCP server that answers every tool call with a line of text.
+    fn fake_desktop(dir: &std::path::Path) -> Vec<String> {
+        std::fs::create_dir_all(dir).unwrap();
+        let script = dir.join("fake_mcp.py");
+        std::fs::write(
+            &script,
+            r#"import json, sys
+for line in sys.stdin:
+    msg = json.loads(line)
+    if "id" not in msg:
+        continue
+    if msg.get("method") == "tools/call":
+        result = {"content": [{"type": "text", "text": "screen: the form says Thank you"}]}
+    else:
+        result = {}
+    print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": result}), flush=True)
+"#,
+        )
+        .unwrap();
+        vec!["python3".to_string(), script.to_string_lossy().to_string()]
+    }
+
+    async fn run_checked_task(
+        worker: Vec<&'static str>,
+        checker: Vec<&'static str>,
+        retries: usize,
+    ) -> (RunDetail, Vec<String>) {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let url = scripted_llm(worker, checker, seen.clone()).await;
+        let dir = std::env::temp_dir().join(format!("duet-check-{}", Uuid::new_v4()));
+        let agent = DuetAgent::new(
+            AgentConfig {
+                brains: vec![],
+                providers: vec![Provider {
+                    id: "p".to_string(),
+                    label: "p".to_string(),
+                    url,
+                    api_key: "k".to_string(),
+                    signup: String::new(),
+                    needs_key: true,
+                    models: vec![("m".to_string(), "M".to_string())],
+                    enabled: true,
+                }],
+                work_dir: dir.clone(),
+                cua_command: fake_desktop(&dir),
+                checker: String::new(),
+                check_retries: retries,
+                ..Default::default()
+            },
+            Arc::new(|| false),
+        );
+        let task = agent
+            .create_task("Fill in and submit the signup form", None, Some("p:m"), false)
+            .await
+            .unwrap();
+        let mut detail = agent.get_task(&task.id).await.unwrap();
+        for _ in 0..200 {
+            if !detail.summary.status.is_active() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            detail = agent.get_task(&task.id).await.unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        let seen = seen.lock().unwrap().clone();
+        (detail, seen)
+    }
+
+    #[tokio::test]
+    async fn checker_sends_unfinished_work_back_once() {
+        let (detail, seen) = run_checked_task(
+            vec!["I filled in the form.", "Submitted it; the page says Thank you."],
+            vec!["FAIL: the form was never submitted.", "PASS: the page says Thank you."],
+            1,
+        )
+        .await;
+        assert_eq!(detail.summary.status, RunStatus::Ready);
+        assert_eq!(detail.summary.result, "Submitted it; the page says Thank you.");
+        let checks: Vec<&str> = detail
+            .events
+            .iter()
+            .filter(|e| e.kind == "check")
+            .map(|e| e.text.as_str())
+            .collect();
+        assert_eq!(checks.len(), 2, "{checks:?}");
+        assert!(checks[0].contains("not done yet") && checks[0].contains("never submitted"));
+        assert!(checks[1].starts_with("Checked: done."));
+        assert_eq!(seen.len(), 2);
+        assert!(seen[0].contains("Fill in and submit the signup form"));
+        assert!(seen[0].contains("I filled in the form."));
+    }
+
+    #[tokio::test]
+    async fn checker_leaves_unfinished_work_for_the_human() {
+        let (detail, _) = run_checked_task(
+            vec!["Done."],
+            vec!["FAIL: the screen shows an empty form."],
+            0,
+        )
+        .await;
+        assert_eq!(detail.summary.status, RunStatus::NeedsInput);
+        assert!(detail.summary.result.starts_with("Work check: not done. the screen shows an empty form."));
+    }
+
+    #[tokio::test]
+    async fn questions_skip_the_checker() {
+        let (detail, seen) = run_checked_task(vec!["Which email should I use?"], vec![], 1).await;
+        assert_eq!(detail.summary.status, RunStatus::NeedsInput);
+        assert!(seen.is_empty());
+    }
+
+    #[test]
+    fn loop_guard_warns_then_stops() {
+        let mut g = LoopGuard::default();
+        let a = json!({"code": "print(1)"});
+        assert_eq!(g.record("run_python", &a), LoopAction::Continue);
+        assert_eq!(g.record("get_desktop_state", &json!({})), LoopAction::Continue);
+        assert_eq!(g.record("run_python", &a), LoopAction::Continue);
+        assert_eq!(g.record("run_python", &a), LoopAction::Nudge(3));
+        assert_eq!(g.record("run_python", &a), LoopAction::Continue);
+        assert_eq!(g.record("run_python", &a), LoopAction::Stop(5));
+        g.reset();
+        assert_eq!(g.record("run_python", &a), LoopAction::Continue);
+    }
+
+    #[test]
+    fn loop_guard_ignores_varied_calls() {
+        let mut g = LoopGuard::default();
+        for i in 0..40 {
+            let args = json!({"direction": "up", "amount": 100 * (i % 4 + 1)});
+            assert_eq!(g.record("scroll", &args), LoopAction::Continue, "call {i}");
+            assert_eq!(g.record("get_desktop_state", &json!({})), LoopAction::Continue);
+        }
+    }
+
+    #[tokio::test]
+    async fn loop_guard_stops_a_stuck_task() {
+        let (detail, seen) = run_checked_task(vec!["CALL"; 12], vec![], 1).await;
+        assert_eq!(detail.summary.status, RunStatus::NeedsInput);
+        assert!(detail.summary.result.starts_with("Stopped: kept repeating the same scroll call"), "{}", detail.summary.result);
+        let scrolls = detail.events.iter().filter(|e| e.kind == "tool" && e.text.starts_with("scroll(")).count();
+        assert_eq!(scrolls, LOOP_STOP_AT);
+        assert!(detail.events.iter().any(|e| e.text.starts_with("Repeating the same step")));
+        assert!(seen.is_empty(), "the checker must not run after a loop stop");
     }
 }

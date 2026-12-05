@@ -155,6 +155,8 @@ pub fn create_agent(cfg: &Config) -> DuetAgent {
         tasks_path: Some(cfg.state_dir.join("tasks.json")),
         chat_path: Some(cfg.state_dir.join("chat.json")),
         cua_command,
+        checker: cfg.checker.clone(),
+        check_retries: cfg.check_retries,
     };
     DuetAgent::new(agent_cfg, Arc::new(|| lease::human_holds(None)))
 }

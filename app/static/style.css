@@ -183,6 +183,7 @@ select:disabled { opacity: .55; cursor: default; }
 .duet-msg.tool { align-self: flex-start; max-width: 100%; font: 400 11.5px/1.45 var(--mono); color: var(--muted); padding: 4px 12px; background: transparent; border: 1px solid var(--line); border-radius: 999px; }
 .duet-msg.tool b { color: var(--ink); font-weight: 500; }
 .duet-msg.system { align-self: center; font-size: 12px; color: var(--muted); text-align: center; }
+.duet-msg.check { align-self: flex-start; font-size: 13px; color: var(--ink); padding: 6px 14px; border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 12px; }
 .duet-msg.error { font-size: 13px; color: var(--danger); background: var(--danger-soft); padding: 10px 16px; border-radius: 20px; }
 .composer {
   display: flex; gap: 8px; align-items: flex-end; margin: 0 16px 16px; padding: 8px 8px 8px 18px;

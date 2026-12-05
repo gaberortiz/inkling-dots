@@ -91,6 +91,9 @@ Both use the model `auto`. They rely on free tiers you sign up for yourself, so 
 - **Background tasks.** Switch on **Background** (or use the Tasks tab) and Duet queues the job. Tasks run on the desktop
   one after another and move through *Queued → Working → Needs input / Ready for review / Failed*. Open one to see every step,
   answer it, try again, or check it off. The chat waits its turn while a task holds the desktop.
+  Before a task is marked ready, a **work checker** looks at the request, the steps taken, the final answer and a fresh
+  screenshot. If the job is not finished, it sends the task back once with the reason; if it is still not finished, the
+  task waits for you under *Needs input*. Set `DUET_CHECKER` to `off`, or to a model id to check with a different brain.
 - **Remote coding sessions.** The **Code** tab starts Claude Code, Codex, Freebuff, opencode or Gemini CLI in a project folder on
   the host and shows its terminal live. Type to it, press keys (Enter, Esc, Ctrl-C, arrows, Shift-Tab), and answer its prompts with
   chips (numbered menus and y/n questions are detected). Sessions keep running when you close the page. Turn it on with

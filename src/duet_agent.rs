@@ -875,13 +875,72 @@ pub fn split_suggestions(text: &str) -> (String, Vec<String>) {
 /// Replace `image_url` blocks with placeholders in all but the last `keep_last` image messages.
 const CHECKPOINT_PREFIX: &str = "Checkpoint completed";
 
+/// Start of the note the loop guard sends the worker; never counted as a human message.
+const LOOP_PREFIX: &str = "Loop check";
+/// How many recent action calls the loop guard looks back over.
+pub const LOOP_WINDOW: usize = 8;
+/// Identical calls within the window that earn a warning.
+pub const LOOP_NUDGE_AT: usize = 3;
+/// Identical calls within the window, after the warning, that stop the run.
+pub const LOOP_STOP_AT: usize = 5;
+
+/// What the loop guard wants done about the call it was just shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoopAction {
+    Continue,
+    /// Run the call, then warn the worker that it is repeating itself.
+    Nudge(usize),
+    /// Do not run the call; stop the run.
+    Stop(usize),
+}
+
+/// Spots a worker making the same tool call with the same arguments over and over.
+/// Looking at the screen (`get_desktop_state`) and waiting are not counted.
+#[derive(Debug, Default)]
+pub struct LoopGuard {
+    recent: std::collections::VecDeque<String>,
+    warned: bool,
+}
+
+impl LoopGuard {
+    pub fn record(&mut self, name: &str, args: &Value) -> LoopAction {
+        if matches!(name, "get_desktop_state" | "wait" | "checkpoint" | "ask_human") {
+            return LoopAction::Continue;
+        }
+        let sig = format!("{name}{args}");
+        self.recent.push_back(sig.clone());
+        if self.recent.len() > LOOP_WINDOW {
+            self.recent.pop_front();
+        }
+        let n = self.recent.iter().filter(|s| **s == sig).count();
+        if self.warned && n >= LOOP_STOP_AT {
+            LoopAction::Stop(n)
+        } else if !self.warned && n >= LOOP_NUDGE_AT {
+            self.warned = true;
+            LoopAction::Nudge(n)
+        } else {
+            LoopAction::Continue
+        }
+    }
+
+    /// Forget history after a checkpoint or a fresh instruction.
+    pub fn reset(&mut self) {
+        self.recent.clear();
+        self.warned = false;
+    }
+}
+
 /// True for a plain-text user message the human wrote (not a screenshot or checkpoint note).
 fn is_human_text(m: &Value) -> bool {
     m.get("role").and_then(|v| v.as_str()) == Some("user")
         && m
             .get("content")
             .and_then(|v| v.as_str())
-            .is_some_and(|c| !c.starts_with(CHECKPOINT_PREFIX) && !c.starts_with(CHECK_PREFIX))
+            .is_some_and(|c| {
+                ![CHECKPOINT_PREFIX, CHECK_PREFIX, LOOP_PREFIX]
+                    .iter()
+                    .any(|p| c.starts_with(p))
+            })
 }
 
 /// The messages that define the current job and must survive a checkpoint reset.
@@ -2089,6 +2148,7 @@ impl DuetAgent {
         let mut last_reply = String::new();
         let mut asked = false;
         let mut check_failed: Option<String> = None;
+        let mut loop_stopped: Option<String> = None;
 
         let loop_result: Result<(), AgentError> = async {
             let mut mcp = McpClient::connect(&self.config.cua_command).await?;
@@ -2105,9 +2165,10 @@ impl DuetAgent {
             let mut total_turns = 0usize;
             let mut finished_cleanly = false;
             let mut checks_sent_back = 0usize;
+            let mut loop_guard = LoopGuard::default();
 
             'work: loop {
-            while turn_in_phase < MAX_TURNS && total_turns < MAX_TOTAL_TURNS {
+            'turns: while turn_in_phase < MAX_TURNS && total_turns < MAX_TOTAL_TURNS {
                 turn_in_phase += 1;
                 total_turns += 1;
 
@@ -2223,6 +2284,7 @@ impl DuetAgent {
                     self.emit_event(kind, run_id, "thought", &content).await;
                 }
 
+                let mut loop_warning: Option<String> = None;
                 for tc in tool_calls {
                     if self.is_cancelled(kind, run_id).await {
                         break;
@@ -2243,6 +2305,36 @@ impl DuetAgent {
                         asked = true;
                     }
 
+                    match loop_guard.record(tname, &targs) {
+                        LoopAction::Continue => {}
+                        LoopAction::Nudge(n) => {
+                            loop_warning = Some(format!(
+                                "{LOOP_PREFIX}: you have made the same {tname} call {n} times in your last {LOOP_WINDOW} actions and it will give the same result. Do not repeat it. Try a different approach, or give your final answer and say what is blocking you."
+                            ));
+                        }
+                        LoopAction::Stop(n) => {
+                            let why = format!(
+                                "Stopped: kept repeating the same {tname} call ({n} times in {LOOP_WINDOW} actions) without getting anywhere."
+                            );
+                            self.emit_event(kind, run_id, "error", &why).await;
+                            let mut guard = self.inner.write().await;
+                            let run = match kind {
+                                RunKind::Chat => Some(&mut guard.chat),
+                                RunKind::Task => guard.tasks.get_mut(run_id),
+                            };
+                            if let Some(r) = run {
+                                r.messages.push(json!({
+                                    "role": "tool",
+                                    "tool_call_id": tc_id,
+                                    "content": format!("Not run: this exact call already ran {} times.", n - 1)
+                                }));
+                            }
+                            loop_stopped = Some(why);
+                            finished_cleanly = true;
+                            break 'turns;
+                        }
+                    }
+
                     if tname == "checkpoint" {
                         let summary = targs
                             .get("summary")
@@ -2253,6 +2345,7 @@ impl DuetAgent {
                         self.emit_event(kind, run_id, "system", format!("Checkpoint: {summary}"))
                             .await;
                         turn_in_phase = 0;
+                        loop_guard.reset();
 
                         let mut guard = self.inner.write().await;
                         let run = match kind {
@@ -2325,6 +2418,22 @@ impl DuetAgent {
                         }
                     }
                 }
+                if let Some(warning) = loop_warning {
+                    self.emit_event(kind, run_id, "system", "Repeating the same step; told it to try something else.")
+                        .await;
+                    let mut guard = self.inner.write().await;
+                    let run = match kind {
+                        RunKind::Chat => Some(&mut guard.chat),
+                        RunKind::Task => guard.tasks.get_mut(run_id),
+                    };
+                    if let Some(r) = run {
+                        r.messages.push(json!({ "role": "user", "content": warning }));
+                    }
+                }
+            }
+
+            if loop_stopped.is_some() {
+                break 'work;
             }
 
             if !finished_cleanly {
@@ -2374,6 +2483,7 @@ impl DuetAgent {
                     }
                     drop(guard);
                     turn_in_phase = 0;
+                    loop_guard.reset();
                     finished_cleanly = false;
                     last_reply.clear();
                 }
@@ -2421,10 +2531,14 @@ impl DuetAgent {
                             if !last_reply.is_empty() {
                                 r.result = last_reply;
                             }
+                            if let Some(why) = &loop_stopped {
+                                r.result = format!("{why} Send a follow-up to try another way.");
+                            }
                             if let Some(reason) = &check_failed {
                                 r.result = format!("Work check: not done. {reason}\n\n{}", r.result);
                             }
                             let needs = check_failed.is_some()
+                                || loop_stopped.is_some()
                                 || r.result.trim_end().ends_with('?')
                                 || (asked && r.result.is_empty());
                             r.status = if needs {
@@ -3575,6 +3689,13 @@ mod tests {
                     if is_check {
                         seen.lock().unwrap().push(body["messages"][1]["content"].to_string());
                     }
+                    // `CALL` makes the worker repeat one fixed scroll, the way a stuck model does.
+                    if reply == "CALL" {
+                        return Json(json!({"choices": [{"message": {"content": "", "tool_calls": [{
+                            "id": "c1", "type": "function",
+                            "function": {"name": "scroll", "arguments": "{\"direction\":\"up\",\"amount\":300}"}
+                        }]}}]}));
+                    }
                     Json(json!({"choices": [{"message": {"content": reply}}]}))
                 }
             }),
@@ -3694,5 +3815,40 @@ for line in sys.stdin:
         let (detail, seen) = run_checked_task(vec!["Which email should I use?"], vec![], 1).await;
         assert_eq!(detail.summary.status, RunStatus::NeedsInput);
         assert!(seen.is_empty());
+    }
+
+    #[test]
+    fn loop_guard_warns_then_stops() {
+        let mut g = LoopGuard::default();
+        let a = json!({"code": "print(1)"});
+        assert_eq!(g.record("run_python", &a), LoopAction::Continue);
+        assert_eq!(g.record("get_desktop_state", &json!({})), LoopAction::Continue);
+        assert_eq!(g.record("run_python", &a), LoopAction::Continue);
+        assert_eq!(g.record("run_python", &a), LoopAction::Nudge(3));
+        assert_eq!(g.record("run_python", &a), LoopAction::Continue);
+        assert_eq!(g.record("run_python", &a), LoopAction::Stop(5));
+        g.reset();
+        assert_eq!(g.record("run_python", &a), LoopAction::Continue);
+    }
+
+    #[test]
+    fn loop_guard_ignores_varied_calls() {
+        let mut g = LoopGuard::default();
+        for i in 0..40 {
+            let args = json!({"direction": "up", "amount": 100 * (i % 4 + 1)});
+            assert_eq!(g.record("scroll", &args), LoopAction::Continue, "call {i}");
+            assert_eq!(g.record("get_desktop_state", &json!({})), LoopAction::Continue);
+        }
+    }
+
+    #[tokio::test]
+    async fn loop_guard_stops_a_stuck_task() {
+        let (detail, seen) = run_checked_task(vec!["CALL"; 12], vec![], 1).await;
+        assert_eq!(detail.summary.status, RunStatus::NeedsInput);
+        assert!(detail.summary.result.starts_with("Stopped: kept repeating the same scroll call"), "{}", detail.summary.result);
+        let scrolls = detail.events.iter().filter(|e| e.kind == "tool" && e.text.starts_with("scroll(")).count();
+        assert_eq!(scrolls, LOOP_STOP_AT);
+        assert!(detail.events.iter().any(|e| e.text.starts_with("Repeating the same step")));
+        assert!(seen.is_empty(), "the checker must not run after a loop stop");
     }
 }

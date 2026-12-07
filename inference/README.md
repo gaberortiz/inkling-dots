@@ -23,3 +23,11 @@ Lessons learned on LaMakina:
 - A global `--reasoning off` made Inkling loop on an empty thinking block whenever tools were present;
   the per-model `reasoning = auto` above fixes it.
 - Bigger batches (1024/512) took prompt evaluation from 51 to 81 tok/s.
+
+**Strata for Qwen4 (LaMakina, Dec 2026).** On the RX 6700 XT, Strata 0.2.28 (ROCm) runs the same Qwen4
+UD-IQ3_XXS file at 803 tok/s prompt and 52 tok/s decode, against 442 and 27 on llama.cpp Vulkan.
+Inkling-2-Mini is slower on Strata (163 / 19 against 394 / 34), so it stays on llama.cpp.
+`deploy/lamakina/strata_router.py` keeps one endpoint on :8084: requests for `Qwen4-35B-A3B` start
+Strata on :8090 (llama.cpp unloads first), everything else goes to llama.cpp on :8086, and Strata
+stops after 5 idle minutes. Give each model its own folder of symlinks so Strata picks the right
+`mmproj`, and add `strata*` to the GPU scheduler's GPU_IGNORE so it is not taken for a game.

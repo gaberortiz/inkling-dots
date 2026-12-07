@@ -30,7 +30,7 @@ OWN = os.path.expanduser("~/.local/share/strata/own")
 STRATA_MODELS = {
     "Qwen4-35B-A3B": (
         ["--model-path", f"{OWN}/qwen4/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf",
-         "--model", "ud-iq3_xxs", "--family", "qwen4-35b-a3b", "--context", "64k",
+         "--model", "ud-iq3_xxs", "--family", "qwen4-35b-a3b", "--context", os.environ.get("STRATA_CONTEXT", "256k"),
          "--vision", "cpu", "--effort", "off"],
         "qwen4-35b-a3b-ud-iq3_xxs",
     ),

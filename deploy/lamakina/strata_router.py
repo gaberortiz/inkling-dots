@@ -17,6 +17,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 LISTEN = ("127.0.0.1", int(os.environ.get("ROUTER_PORT", "8084")))
@@ -71,7 +72,8 @@ def strata_up():
 
 def strata_stop():
     if state["strata"] or strata_up():
-        subprocess.run([STRATA_BIN, "launch", "--stop"], capture_output=True, timeout=120)
+        subprocess.run([STRATA_BIN, "launch", "--stop"], stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
         log("stopped strata", state["strata"])
     state["strata"] = None
 
@@ -83,11 +85,17 @@ def strata_ensure(name):
     llama_unload_all()
     args, _ = STRATA_MODELS[name]
     log("starting strata for", name)
-    r = subprocess.run([STRATA_BIN, "launch", *args, "--tune", "skip", "--access", "local",
-                        "--port", str(STRATA_PORT), "--no-api-key", "--yes", "--no-tui"],
-                       capture_output=True, text=True, timeout=1800)
+    # Not a pipe: the server `strata launch` leaves running inherits its output, so a pipe would
+    # never reach EOF and this call would hang after a successful start.
+    log_path = os.path.expanduser("~/.local/state/strata/router-launch.log")
+    with open(log_path, "w") as out:
+        r = subprocess.run([STRATA_BIN, "launch", *args, "--tune", "skip", "--access", "local",
+                            "--port", str(STRATA_PORT), "--no-api-key", "--yes", "--no-tui"],
+                           stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                           timeout=1800)
     if r.returncode != 0 or not strata_up():
-        raise RuntimeError("strata failed to start: " + (r.stdout + r.stderr)[-500:])
+        with open(log_path) as f:
+            raise RuntimeError("strata failed to start: " + f.read()[-500:])
     state["strata"] = name
 
 
@@ -133,17 +141,46 @@ class Handler(BaseHTTPRequestHandler):
         if chunked:
             self.wfile.write(b"0\r\n\r\n")
 
+    def _reply(self, obj, status=200):
+        msg = json.dumps(obj).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(msg)))
+        self.end_headers()
+        self.wfile.write(msg)
+
     def _handle(self):
         n = int(self.headers.get("Content-Length") or 0)
         body = self.rfile.read(n) if n else None
         model = None
+        payload = None
         if body:
             try:
                 payload = json.loads(body)
                 model = payload.get("model") if isinstance(payload, dict) else None
             except ValueError:
                 payload = None
+        path, _, query = self.path.partition("?")
+        qmodel = urllib.parse.parse_qs(query).get("model", [None])[0]
         try:
+            # llama.cpp web UI (router mode): load/unload and per-model GETs for a Strata model
+            # are answered here so llama.cpp never loads that model itself.
+            if path in ("/models/load", "/models/unload") and model in STRATA_MODELS:
+                with lock:
+                    if path.endswith("load") and not path.endswith("unload"):
+                        strata_ensure(model)
+                        state["last"] = time.time()
+                    else:
+                        strata_stop()
+                return self._reply({"success": True})
+            if qmodel in STRATA_MODELS and self.command == "GET":
+                with lock:
+                    strata_ensure(qmodel)
+                    state["last"] = time.time()
+                self.path = path
+                return self._forward(STRATA_PORT, None)
+            if path in ("/models", "/v1/models") and self.command == "GET":
+                return self._models(path)
             if model in STRATA_MODELS:
                 with lock:
                     strata_ensure(model)
@@ -168,6 +205,17 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(msg)
             except OSError:
                 pass
+
+    def _models(self, path):
+        """llama.cpp's model list, with each Strata model's status set from Strata itself."""
+        c = http.client.HTTPConnection("127.0.0.1", LLAMA_PORT, timeout=30)
+        c.request("GET", path)
+        data = json.loads(c.getresponse().read() or b"{}")
+        for m in data.get("data", []):
+            if m.get("id") in STRATA_MODELS and isinstance(m.get("status"), dict):
+                up = state["strata"] == m["id"]
+                m["status"] = {**m["status"], "value": "loaded" if up else "unloaded"}
+        return self._reply(data)
 
     do_GET = do_POST = do_DELETE = do_PUT = _handle
 

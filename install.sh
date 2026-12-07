@@ -180,8 +180,20 @@ do_install() {
   else
     pkgs+=(qemu-system-x86 qemu-utils libvirt-daemon-system virtinst cloud-image-utils ovmf)
   fi
-  sudo apt-get update -qq
-  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${pkgs[@]}"
+  if command -v apt-get >/dev/null; then
+    sudo apt-get update -qq
+    sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${pkgs[@]}"
+  elif command -v pacman >/dev/null; then
+    # Arch names for the same packages; skip the ones already on PATH.
+    local apkgs=(curl ca-certificates tmux git openssh base-devel pkgconf)
+    case " ${pkgs[*]} " in *" npm "*) apkgs+=(nodejs npm) ;; esac
+    case " ${pkgs[*]} " in *" docker.io "*) apkgs+=(docker) ;; esac
+    case " ${pkgs[*]} " in *" docker-compose-v2 "*) apkgs+=(docker-compose) ;; esac
+    [ "$BACKEND" = docker ] || apkgs+=(qemu-base libvirt virt-install cloud-image-utils edk2-ovmf)
+    sudo pacman -S --needed --noconfirm "${apkgs[@]}"
+  else
+    die "No apt-get or pacman found; install these yourself and rerun: ${pkgs[*]}"
+  fi
 
   export PATH="$HOME/.cargo/bin:$PATH"
   if [ -x "$BIN_DIR/inkling-dots" ] && [ -x "$BIN_DIR/fetch-novnc" ]; then

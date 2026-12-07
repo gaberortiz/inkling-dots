@@ -1225,6 +1225,7 @@ async fn handle_setup_status(State(state): State<AppState>) -> Response {
             .is_file();
 
     Json(json!({
+        "instance": cfg.instance,
         "transport": cfg.transport,
         "bind_host": cfg.bind_host,
         "bind_port": cfg.bind_port,

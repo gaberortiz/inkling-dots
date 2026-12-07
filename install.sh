@@ -9,6 +9,9 @@
 #   ./install.sh --set-password      (re)set the viewer password
 #   ./install.sh --doctor            check an existing install
 #   ./install.sh --uninstall         stop and remove the services (keeps your data)
+#   ./install.sh --instance NAME [--port N]   add another instance: own desktop, data and port
+#   ./install.sh --instances         list instances
+#   ./install.sh --remove-instance NAME       stop and remove one instance (keeps its data)
 set -euo pipefail
 REPO=$(cd "$(dirname "$0")" && pwd)
 CONF_DIR=$HOME/.config/inkling-dots
@@ -29,7 +32,7 @@ migrate_old_names() {
   docker rm -f inkling-duet-desktop 2>/dev/null || true
   return 0
 }
-BACKEND='' BRAINS='' BIND='' CODE='' ACTION=install
+BACKEND='' BRAINS='' BIND='' CODE='' ACTION=install INSTANCE='' PORT=''
 
 say()  { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m!!\033[0m %s\n' "$*" >&2; }
@@ -45,7 +48,11 @@ while [ $# -gt 0 ]; do
     --set-password) ACTION=password; shift ;;
     --doctor) ACTION=doctor; shift ;;
     --uninstall) ACTION=uninstall; shift ;;
-    -h|--help) sed -n 2,12p "$0"; exit 0 ;;
+    --instance) ACTION=instance; INSTANCE=$2; shift 2 ;;
+    --port) PORT=$2; shift 2 ;;
+    --instances) ACTION=instances; shift ;;
+    --remove-instance) ACTION=rm_instance; INSTANCE=$2; shift 2 ;;
+    -h|--help) sed -n 2,15p "$0"; exit 0 ;;
     *) die "unknown option $1 (see --help)" ;;
   esac
 done
@@ -146,6 +153,10 @@ undo_install() {
   for u in inkling-dots duet-freebuff-bridge duet-agy-bridge duet-claude-bridge duet-jcode-bridge duet-code-bridge; do
     sudo systemctl disable --now "$u" 2>/dev/null || true
     sudo rm -f "/etc/systemd/system/$u.service"
+  done
+  for f in "$CONF_DIR"/instances/*.env; do
+    [ -f "$f" ] || continue
+    INSTANCE=$(basename "$f" .env) remove_instance
   done
   sudo systemctl daemon-reload
   docker rm -f inkling-dots-desktop 2>/dev/null || true
@@ -270,9 +281,76 @@ do_install() {
   say "Open http://localhost:$(env_get DUET_BIND_PORT | grep . || echo 8815) — settings live in $ENV_FILE"
 }
 
+# ---- Multiple instances -------------------------------------------------------------------
+# Each named instance is its own inkling-dots-NAME service with its own Docker desktop, state dir
+# and port. It reads the shared duet.env first (keys, brains), then instances/NAME.env on top.
+# Brain bridges are shared.
+INST_DIR=$CONF_DIR/instances
+clean_name() { printf '%s' "$1" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9\n' '-' | sed 's/^-*//;s/-*$//' | cut -c1-32; }
+
+add_instance() {
+  local name; name=$(clean_name "$INSTANCE")
+  [ -n "$name" ] && [ "$name" != default ] || die "--instance needs a name like work or research"
+  [ -f "$ENV_FILE" ] && [ -x "$BIN_DIR/inkling-dots" ] || die "Run ./install.sh once first; instances build on the main install."
+  [ "$(sed -n 's/^DUET_TRANSPORT=//p' "$ENV_FILE" | tail -1)" != ssh ] || warn "Extra instances always use a Docker desktop."
+  need_systemd
+  local env=$INST_DIR/$name.env port=$PORT
+  if [ -z "$port" ] && [ -f "$env" ]; then port=$(sed -n 's/^DUET_BIND_PORT=//p' "$env"); fi
+  if [ -z "$port" ]; then
+    port=8900
+    while grep -qs "^DUET_BIND_PORT=$port$" "$INST_DIR"/*.env "$ENV_FILE" || ss -ltn 2>/dev/null | grep -q ":$port "; do port=$((port+1)); done
+  fi
+  [[ $port =~ ^[0-9]+$ ]] || die "--port must be a number"
+  local state=$STATE/instances/$name docker=inkling-dots-desktop-$name unit=inkling-dots-$name
+  mkdir -p "$INST_DIR" "$state"; chmod 700 "$state"
+  install -m 600 /dev/null "$env"
+  cat > "$env" <<ENV
+DUET_INSTANCE=$name
+DUET_BIND_PORT=$port
+DUET_PUBLIC_HOSTS=localhost:$port,127.0.0.1:$port
+DUET_STATE_DIR=$state
+DUET_TRANSPORT=docker
+DUET_DOCKER_NAME=$docker
+ENV
+  say "Starting desktop container $docker"
+  sudo systemctl enable --now docker
+  sudo env DUET_DOCKER_NAME="$docker" docker compose -p "$unit" -f "$REPO/desktop/docker/compose.yml" up -d --build
+  write_unit "$unit" "Inkling Dots instance $name" "$BIN_DIR/inkling-dots"
+  sudo sed -i "s#^EnvironmentFile=.*#EnvironmentFile=$ENV_FILE\nEnvironmentFile=$env#" "/etc/systemd/system/$unit.service"
+  sudo systemctl daemon-reload
+  sudo systemctl enable --now "$unit" && sudo systemctl restart "$unit"
+  say "Instance $name: http://localhost:$port  (settings: $env, service: $unit)"
+}
+
+list_instances() {
+  printf '%-16s %-6s %-10s %s\n' NAME PORT SERVICE DESKTOP
+  printf '%-16s %-6s %-10s %s\n' default "$(env_get DUET_BIND_PORT | grep . || echo 8815)" \
+    "$(systemctl is-active inkling-dots 2>/dev/null)" "$(docker inspect -f '{{.State.Status}}' inkling-dots-desktop 2>/dev/null || echo -)"
+  for f in "$INST_DIR"/*.env; do
+    [ -f "$f" ] || continue
+    local n; n=$(basename "$f" .env)
+    printf '%-16s %-6s %-10s %s\n' "$n" "$(sed -n 's/^DUET_BIND_PORT=//p' "$f")" \
+      "$(systemctl is-active "inkling-dots-$n" 2>/dev/null)" "$(docker inspect -f '{{.State.Status}}' "inkling-dots-desktop-$n" 2>/dev/null || echo -)"
+  done
+}
+
+remove_instance() {
+  local name; name=$(clean_name "$INSTANCE")
+  [ -n "$name" ] && [ "$name" != default ] || die "name the instance to remove (see --instances)"
+  sudo systemctl disable --now "inkling-dots-$name" 2>/dev/null || true
+  sudo rm -f "/etc/systemd/system/inkling-dots-$name.service"
+  sudo systemctl daemon-reload
+  docker rm -f "inkling-dots-desktop-$name" 2>/dev/null || true
+  rm -f "$INST_DIR/$name.env"
+  say "Instance $name removed. Its data in $STATE/instances/$name and Docker volume inkling-dots-${name}_duet-home are kept."
+}
+
 case $ACTION in
   install) do_install ;;
+  instance) add_instance ;;
+  instances) list_instances ;;
+  rm_instance) remove_instance ;;
   doctor) doctor ;;
   password) set_password; sudo systemctl restart inkling-dots 2>/dev/null || true ;;
-  uninstall) uninstall ;;
+  uninstall) undo_install ;;
 esac

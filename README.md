@@ -174,6 +174,22 @@ Both run the same `desktop/guest-setup.sh`: Xfce on display `:20`, served only o
 socket (no network VNC port), Chrome, and cua-driver 0.21.0 checked against its release checksums.
 The VM's SSH keys are generated per install; none are stored in this repository.
 
+## Multiple instances
+
+Run several Dots side by side, each with its own desktop, chat history and port:
+
+```sh
+./install.sh --instance work              # picks a free port from 8900 up
+./install.sh --instance research --port 8920
+./install.sh --instances                  # list them with status
+./install.sh --remove-instance work       # stop and remove (data is kept)
+```
+
+Each instance is a `inkling-dots-NAME` service with a `inkling-dots-desktop-NAME` container and data in
+`~/.local/share/inkling-dots/instances/NAME`. It reads the shared `duet.env` (API keys, brains), then
+`~/.config/inkling-dots/instances/NAME.env` on top, so you can give one instance its own settings there.
+Brain bridges are shared. Running by hand works too: `DUET_INSTANCE=work target/release/inkling-dots`.
+
 ## Settings
 
 `install.sh` writes `~/.config/inkling-dots/duet.env` from [`.env.example`](.env.example). Change it and run

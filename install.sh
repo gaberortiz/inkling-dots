@@ -15,7 +15,7 @@
 set -euo pipefail
 REPO=$(cd "$(dirname "$0")" && pwd)
 CONF_DIR=$HOME/.config/inkling-dots
-ENV_FILE=$CONF_DIR/duet.env
+ENV_FILE=${DUET_ENV_FILE:-$CONF_DIR/duet.env}  # DUET_ENV_FILE: base settings kept elsewhere (e.g. /etc)
 STATE=$HOME/.local/share/inkling-dots
 BIN_DIR=$REPO/target/release
 
@@ -303,27 +303,42 @@ clean_name() { printf '%s' "$1" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9\n' '-' | sed 's
 add_instance() {
   local name; name=$(clean_name "$INSTANCE")
   [ -n "$name" ] && [ "$name" != default ] || die "--instance needs a name like work or research"
-  [ -f "$ENV_FILE" ] && [ -x "$BIN_DIR/inkling-dots" ] || die "Run ./install.sh once first; instances build on the main install."
-  [ "$(sed -n 's/^DUET_TRANSPORT=//p' "$ENV_FILE" | tail -1)" != ssh ] || warn "Extra instances always use a Docker desktop."
+  sudo test -f "$ENV_FILE" || die "Run ./install.sh once first (or point DUET_ENV_FILE at your settings); instances build on the main install."
+  if [ ! -x "$BIN_DIR/inkling-dots" ]; then
+    export PATH="$HOME/.cargo/bin:$PATH"
+    cargo build --release --manifest-path "$REPO/Cargo.toml"
+  fi
+  [ "$(sudo sed -n 's/^DUET_TRANSPORT=//p' "$ENV_FILE" | tail -1)" != ssh ] || say "The main instance uses a VM; extra instances use a Docker desktop."
   need_systemd
   local env=$INST_DIR/$name.env port=$PORT
   if [ -z "$port" ] && [ -f "$env" ]; then port=$(sed -n 's/^DUET_BIND_PORT=//p' "$env"); fi
   if [ -z "$port" ]; then
     port=8900
-    while grep -qs "^DUET_BIND_PORT=$port$" "$INST_DIR"/*.env "$ENV_FILE" || ss -ltn 2>/dev/null | grep -q ":$port "; do port=$((port+1)); done
+    while grep -qs "^DUET_BIND_PORT=$port$" "$INST_DIR"/*.env || ss -ltn 2>/dev/null | grep -q ":$port "; do port=$((port+1)); done
   fi
   [[ $port =~ ^[0-9]+$ ]] || die "--port must be a number"
   local state=$STATE/instances/$name docker=inkling-dots-desktop-$name unit=inkling-dots-$name
   mkdir -p "$INST_DIR" "$state"; chmod 700 "$state"
   install -m 600 /dev/null "$env"
+  local bind=${BIND:-127.0.0.1} hosts="localhost:$port,127.0.0.1:$port"
+  case $bind in 127.0.0.1|localhost) ;; *) hosts="$bind:$port,$hosts" ;; esac
+  # Everything that is per instance, so the shared settings cannot leak one instance's port,
+  # desktop, password file or Tailscale name into another.
   cat > "$env" <<ENV
 DUET_INSTANCE=$name
+DUET_BIND_HOST=$bind
 DUET_BIND_PORT=$port
-DUET_PUBLIC_HOSTS=localhost:$port,127.0.0.1:$port
+DUET_PUBLIC_HOSTS=$hosts
 DUET_STATE_DIR=$state
+DUET_AUTH_FILE=$state/viewer-auth.json
+DUET_TAILSCALE_HOST=
 DUET_TRANSPORT=docker
 DUET_DOCKER_NAME=$docker
+DUET_GUEST_HOME=/home/hermes
 ENV
+  case $bind in 127.0.0.1|localhost) ;; *)
+    [ -s "$state/viewer-auth.json" ] || "$BIN_DIR/inkling-dots" --set-password "$state/viewer-auth.json" --user duet ;;
+  esac
   say "Starting desktop container $docker"
   sudo systemctl enable --now docker
   sudo env DUET_DOCKER_NAME="$docker" docker compose -p "$unit" -f "$REPO/desktop/docker/compose.yml" up -d --build
@@ -331,7 +346,7 @@ ENV
   sudo sed -i "s#^EnvironmentFile=.*#EnvironmentFile=$ENV_FILE\nEnvironmentFile=$env#" "/etc/systemd/system/$unit.service"
   sudo systemctl daemon-reload
   sudo systemctl enable --now "$unit" && sudo systemctl restart "$unit"
-  say "Instance $name: http://localhost:$port  (settings: $env, service: $unit)"
+  say "Instance $name: http://$bind:$port  (settings: $env, service: $unit)"
 }
 
 list_instances() {

@@ -85,7 +85,7 @@ pub struct MaskedVaultEntry {
     pub updated_at: f64,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct VaultEntryInput {
     #[serde(default)]
     pub kind: VaultKind,
@@ -154,28 +154,54 @@ pub fn mask_entry(e: &VaultEntry) -> MaskedVaultEntry {
 pub struct VaultStore {
     path: PathBuf,
     entries: RwLock<Vec<VaultEntry>>,
+    /// Modification time of the file when last loaded or saved. Workers are separate
+    /// processes sharing one vault file, so every call reloads when another process wrote it.
+    stamp: RwLock<Option<SystemTime>>,
 }
 
 impl VaultStore {
     pub fn new(path: PathBuf) -> Self {
         let entries = load_from_disk(&path).unwrap_or_default();
+        let stamp = file_stamp(&path);
         Self {
             path,
             entries: RwLock::new(entries),
+            stamp: RwLock::new(stamp),
         }
     }
 
+    /// Reload from disk if another process changed the file since we last saw it.
+    fn refresh(&self) {
+        let now = file_stamp(&self.path);
+        if now == *self.stamp.read().unwrap() {
+            return;
+        }
+        if let Ok(entries) = load_from_disk(&self.path) {
+            *self.entries.write().unwrap() = entries;
+            *self.stamp.write().unwrap() = now;
+        }
+    }
+
+    fn persist(&self, entries: &[VaultEntry]) -> Result<(), VaultError> {
+        save_to_disk(&self.path, entries)?;
+        *self.stamp.write().unwrap() = file_stamp(&self.path);
+        Ok(())
+    }
+
     pub fn list_masked(&self) -> Vec<MaskedVaultEntry> {
+        self.refresh();
         let guard = self.entries.read().unwrap();
         guard.iter().map(mask_entry).collect()
     }
 
     pub fn get_unmasked(&self, id: &str) -> Option<VaultEntry> {
+        self.refresh();
         let guard = self.entries.read().unwrap();
         guard.iter().find(|e| e.id == id).cloned()
     }
 
     pub fn create(&self, input: VaultEntryInput) -> Result<MaskedVaultEntry, VaultError> {
+        self.refresh();
         let label = input.label.trim().to_string();
         if label.is_empty() {
             return Err(VaultError::Invalid("label is required".to_string()));
@@ -200,11 +226,12 @@ impl VaultStore {
         let masked = mask_entry(&entry);
         let mut guard = self.entries.write().unwrap();
         guard.push(entry);
-        save_to_disk(&self.path, &guard)?;
+        self.persist(&guard)?;
         Ok(masked)
     }
 
     pub fn update(&self, id: &str, input: VaultEntryInput) -> Result<MaskedVaultEntry, VaultError> {
+        self.refresh();
         let label = input.label.trim().to_string();
         if label.is_empty() {
             return Err(VaultError::Invalid("label is required".to_string()));
@@ -236,23 +263,25 @@ impl VaultStore {
         }
         existing.updated_at = now_secs();
         let masked = mask_entry(existing);
-        save_to_disk(&self.path, &guard)?;
+        self.persist(&guard)?;
         Ok(masked)
     }
 
     pub fn delete(&self, id: &str) -> Result<bool, VaultError> {
+        self.refresh();
         let mut guard = self.entries.write().unwrap();
         let before = guard.len();
         guard.retain(|e| e.id != id);
         if guard.len() == before {
             return Ok(false);
         }
-        save_to_disk(&self.path, &guard)?;
+        self.persist(&guard)?;
         Ok(true)
     }
 
     /// Non-secret index of vault entries for the agent's system prompt.
     pub fn summary_for_prompt(&self) -> String {
+        self.refresh();
         let guard = self.entries.read().unwrap();
         if guard.is_empty() {
             return String::new();
@@ -284,6 +313,7 @@ impl VaultStore {
 
     /// Look up unmasked entries by exact `id` or case-insensitive substring on `label`/`site`.
     pub fn find_for_agent(&self, query: &str) -> Vec<VaultEntry> {
+        self.refresh();
         let q = query.trim().to_ascii_lowercase();
         if q.is_empty() {
             return Vec::new();
@@ -304,6 +334,32 @@ impl VaultStore {
     }
 }
 
+/// Move entries from an old per-worker vault file into the shared one (once), keeping ids unique.
+/// The old file is renamed to `vault.json.merged` so it is never merged twice.
+pub fn merge_into_shared(shared: &Path, old: &Path) -> Result<usize, VaultError> {
+    if !old.exists() || old == shared {
+        return Ok(0);
+    }
+    let theirs = load_from_disk(old)?;
+    let mut ours = load_from_disk(shared)?;
+    let mut added = 0;
+    for e in theirs {
+        if !ours.iter().any(|o| o.id == e.id) {
+            ours.push(e);
+            added += 1;
+        }
+    }
+    if added > 0 {
+        save_to_disk(shared, &ours)?;
+    }
+    fs::rename(old, old.with_extension("json.merged"))?;
+    Ok(added)
+}
+
+fn file_stamp(path: &Path) -> Option<SystemTime> {
+    fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
 fn load_from_disk(path: &Path) -> Result<Vec<VaultEntry>, VaultError> {
     if !path.exists() {
         return Ok(Vec::new());
@@ -320,7 +376,7 @@ fn save_to_disk(path: &Path, entries: &[VaultEntry]) -> Result<(), VaultError> {
         fs::create_dir_all(parent)?;
         let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
     }
-    let tmp = path.with_extension("json.tmp");
+    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
     let data = serde_json::to_string_pretty(entries)?;
     fs::write(&tmp, data)?;
     fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
@@ -446,5 +502,25 @@ mod tests {
         assert_eq!(found[0].password, "supersecret");
 
         let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+}
+
+#[cfg(test)]
+mod shared_tests {
+    use super::*;
+
+    #[test]
+    fn two_stores_on_one_file_see_each_others_writes() {
+        let dir = std::env::temp_dir().join(format!("vault-shared-{}", Uuid::new_v4().simple()));
+        let path = dir.join("vault.json");
+        let a = VaultStore::new(path.clone());
+        let b = VaultStore::new(path.clone());
+        let input = |label: &str| VaultEntryInput { label: label.to_string(), ..Default::default() };
+        a.create(input("from a")).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        b.create(input("from b")).unwrap();
+        let labels: Vec<String> = a.list_masked().into_iter().map(|e| e.label).collect();
+        assert_eq!(labels, vec!["from a".to_string(), "from b".to_string()]);
+        let _ = fs::remove_dir_all(dir);
     }
 }

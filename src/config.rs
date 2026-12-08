@@ -24,6 +24,9 @@ pub struct Config {
     /// own state dir, desktop container and port so several can run side by side.
     pub instance: String,
     pub state_dir: PathBuf,
+    /// State shared by the parent and all its workers (`DUET_SHARED_STATE_DIR`), e.g. the Vault.
+    /// Defaults to `state_dir`; a worker child gets its parent's state dir here.
+    pub shared_state_dir: PathBuf,
 
     // Viewer HTTP listener
     pub bind_host: String,
@@ -159,6 +162,11 @@ where
         &default_state_dir.to_string_lossy(),
     ));
 
+    let shared_state_dir = PathBuf::from(env_or(
+        "DUET_SHARED_STATE_DIR",
+        &state_dir.to_string_lossy(),
+    ));
+
     let bind_host = env_or("DUET_BIND_HOST", "127.0.0.1");
     let default_port = default_port_for(&instance);
     let bind_port: u16 = env_or("DUET_BIND_PORT", &default_port.to_string())
@@ -252,6 +260,7 @@ where
         app_dir,
         instance,
         state_dir,
+        shared_state_dir,
         bind_host,
         bind_port,
         public_hosts,

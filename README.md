@@ -97,8 +97,10 @@ Both use the model `auto`. They rely on free tiers you sign up for yourself, so 
   Flash Lite, GPT-4.1 mini, Llama 4 Scout, OpenRouter's free router, FreeLLMAPI...), so it never spends the task brain's
   usage; with no free provider set up the check is skipped. `DUET_CHECKER=same` checks with the task's own brain, `off`
   turns it off, and a model id picks one brain.
-  A **loop guard** watches for the same action repeated with the same arguments: on the third time in eight actions it
-  tells the brain to try something else, and on the fifth it stops the run and leaves it for you.
+  A **loop guard** watches for the same action repeated with the same arguments *and* the
+  same result: on the third time in eight actions it tells the brain to try something else,
+  and on the fifth it stops the run and leaves it for you. Repetition that is working (the
+  result changes between repeats, like scrolling through a list) is never punished.
 - **Remote coding sessions.** The **Code** tab starts Claude Code, Codex, Freebuff, opencode or Gemini CLI in a project folder on
   the host and shows its terminal live. Type to it, press keys (Enter, Esc, Ctrl-C, arrows, Shift-Tab), and answer its prompts with
   chips (numbered menus and y/n questions are detected). Sessions keep running when you close the page. Turn it on with

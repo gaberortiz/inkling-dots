@@ -880,12 +880,27 @@ const CHECKPOINT_PREFIX: &str = "Checkpoint completed";
 const LOOP_PREFIX: &str = "Loop check";
 /// How many recent action calls the loop guard looks back over.
 pub const LOOP_WINDOW: usize = 8;
-/// Identical calls within the window that earn a warning.
+/// Identical calls within the window that earn a warning (results must also show no progress).
 pub const LOOP_NUDGE_AT: usize = 3;
 /// Identical calls within the window, after the warning, that stop the run.
 pub const LOOP_STOP_AT: usize = 5;
 
-/// What the loop guard wants done about the call it was just shown.
+/// Tools whose repetition is productive work, not a stuck loop (focus-mode quizzes and
+/// forms repeat them by design). They are never counted.
+const LOOP_IGNORED: &[&str] = &[
+    "get_desktop_state", "wait", "checkpoint", "ask_human",
+];
+/// Tools whose repetition is usually intentional (pagination, scrolling through a list).
+/// They get one extra repeat before the guard acts on them.
+const LOOP_REPEATABLE: &[&str] = &["scroll", "type_text"];
+
+/// How many times the same call must run with no progress before it counts as stuck:
+/// once for ordinary tools, twice for repeatable ones (scroll, type_text).
+fn loop_streak_bar(name: &str) -> usize {
+    if LOOP_REPEATABLE.contains(&name) { 2 } else { 1 }
+}
+
+/// How a repeated call looks to the loop guard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoopAction {
     Continue,
@@ -895,17 +910,65 @@ pub enum LoopAction {
     Stop(usize),
 }
 
-/// Spots a worker making the same tool call with the same arguments over and over.
-/// Looking at the screen (`get_desktop_state`) and waiting are not counted.
+/// What one tool result looked like. A repeat whose result changed means progress;
+/// a repeat whose result is identical or an error means the agent is going in circles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoopOutcome {
+    /// Same text as the previous result of this call: no progress.
+    Same,
+    /// Different text from the previous result: something moved.
+    Changed,
+    /// The tool errored; repeating it will not help.
+    Error,
+}
+
+/// Spots a worker going in circles, without punishing repetition that is working.
+///
+/// A repeated call only counts toward a nudge or a stop when its results show no
+/// progress: the same result twice (or an error) for the same tool and arguments.
+/// Results that change between repeats mean the action is doing something, so the
+/// mark clears. `get_desktop_state`, `wait`, `checkpoint` and `ask_human` are never
+/// counted; `scroll` and `type_text` get one extra repeat because repeating them is
+/// often intentional (pagination, filling fields).
 #[derive(Debug, Default)]
 pub struct LoopGuard {
     recent: std::collections::VecDeque<String>,
+    /// Result text of each run of a call, in order, so repeats can be compared.
+    results: HashMap<String, Vec<String>>,
     warned: bool,
 }
 
+/// Classify a tool result against the previous result of the same call.
+pub fn loop_outcome(prev: Option<&str>, text: &str) -> LoopOutcome {
+    let t = text.trim();
+    if t.starts_with("Tool error:") || t.starts_with("Error") || t.starts_with("MCP error") {
+        return LoopOutcome::Error;
+    }
+    match prev {
+        Some(p) if p == t => LoopOutcome::Same,
+        _ => LoopOutcome::Changed,
+    }
+}
+
+/// The part of a tool result the loop guard compares between repeats: text only.
+/// Screenshots are excluded on purpose; they differ pixel by pixel and would hide a stuck loop.
+pub fn loop_result_text(blocks: &[Value]) -> Option<String> {
+    let parts: Vec<&str> = blocks
+        .iter()
+        .filter(|b| b.get("type").and_then(|t| t.as_str()) == Some("text"))
+        .filter_map(|b| b.get("text").and_then(|t| t.as_str()))
+        .collect();
+    if parts.is_empty() {
+        return None;
+    }
+    Some(parts.join("\n"))
+}
+
 impl LoopGuard {
+    /// Record a call before it runs. A repeat only counts toward a nudge or a stop
+    /// when the recent runs of this exact call showed no progress.
     pub fn record(&mut self, name: &str, args: &Value) -> LoopAction {
-        if matches!(name, "get_desktop_state" | "wait" | "checkpoint" | "ask_human") {
+        if LOOP_IGNORED.contains(&name) {
             return LoopAction::Continue;
         }
         let sig = format!("{name}{args}");
@@ -914,9 +977,19 @@ impl LoopGuard {
             self.recent.pop_front();
         }
         let n = self.recent.iter().filter(|s| **s == sig).count();
-        if self.warned && n >= LOOP_STOP_AT {
+        // Stuck means this call has run `loop_streak_bar` times in a row with no
+        // progress: the last `bar` results are identical (or errors) back to back.
+        let stuck = match self.results.get(&sig) {
+            Some(hist) => {
+                let bar = loop_streak_bar(name);
+                // `bar` identical results in a row means `bar + 1` runs with no progress.
+                hist.len() > bar && hist[hist.len() - bar..].windows(2).all(|w| w[0] == w[1])
+            }
+            None => false,
+        };
+        if self.warned && stuck && n >= LOOP_STOP_AT {
             LoopAction::Stop(n)
-        } else if !self.warned && n >= LOOP_NUDGE_AT {
+        } else if !self.warned && stuck && n >= LOOP_NUDGE_AT {
             self.warned = true;
             LoopAction::Nudge(n)
         } else {
@@ -924,9 +997,38 @@ impl LoopGuard {
         }
     }
 
+    /// Record how a call turned out. An identical or failed result extends the no-progress
+    /// streak; a changed result clears it so productive repetition is not punished.
+    pub fn observe(&mut self, name: &str, args: &Value, text: Option<&str>) {
+        if LOOP_IGNORED.contains(&name) {
+            return;
+        }
+        let sig = format!("{name}{args}");
+        match text {
+            Some(t) => {
+                let hist = self.results.entry(sig).or_default();
+                let outcome = loop_outcome(hist.last().map(|s| s.as_str()), t);
+                if outcome == LoopOutcome::Changed {
+                    // Progress: keep only this result as the new baseline.
+                    hist.clear();
+                }
+                hist.push(t.to_string());
+                if hist.len() > LOOP_WINDOW {
+                    let drop = hist.len() - LOOP_WINDOW;
+                    hist.drain(0..drop);
+                }
+            }
+            // No text (a screenshot): the call did something visible; do not count it.
+            None => {
+                self.results.remove(&sig);
+            }
+        }
+    }
+
     /// Forget history after a checkpoint or a fresh instruction.
     pub fn reset(&mut self) {
         self.recent.clear();
+        self.results.clear();
         self.warned = false;
     }
 }
@@ -2310,7 +2412,7 @@ impl DuetAgent {
                         LoopAction::Continue => {}
                         LoopAction::Nudge(n) => {
                             loop_warning = Some(format!(
-                                "{LOOP_PREFIX}: you have made the same {tname} call {n} times in your last {LOOP_WINDOW} actions and it will give the same result. Do not repeat it. Try a different approach, or give your final answer and say what is blocking you."
+                                "{LOOP_PREFIX}: you have made the same {tname} call {n} times in your last {LOOP_WINDOW} actions and it keeps giving the same result. Do not repeat it. Try a different approach, or give your final answer and say what is blocking you."
                             ));
                         }
                         LoopAction::Stop(n) => {
@@ -2375,6 +2477,10 @@ impl DuetAgent {
                             })]
                         }
                     };
+
+                    // Let the loop guard see whether this call made progress, so a repeat
+                    // that changes its result is not mistaken for a stuck loop.
+                    loop_guard.observe(tname, &targs, loop_result_text(&result_blocks).as_deref());
 
                     let text_parts: Vec<&str> = result_blocks
                         .iter()
@@ -3859,11 +3965,16 @@ for line in sys.stdin:
     fn loop_guard_warns_then_stops() {
         let mut g = LoopGuard::default();
         let a = json!({"code": "print(1)"});
+        // A fresh call is never counted; only repeats whose results show no progress are.
         assert_eq!(g.record("run_python", &a), LoopAction::Continue);
+        g.observe("run_python", &a, Some("1"));
         assert_eq!(g.record("get_desktop_state", &json!({})), LoopAction::Continue);
         assert_eq!(g.record("run_python", &a), LoopAction::Continue);
+        g.observe("run_python", &a, Some("1"));
         assert_eq!(g.record("run_python", &a), LoopAction::Nudge(3));
+        g.observe("run_python", &a, Some("1"));
         assert_eq!(g.record("run_python", &a), LoopAction::Continue);
+        g.observe("run_python", &a, Some("1"));
         assert_eq!(g.record("run_python", &a), LoopAction::Stop(5));
         g.reset();
         assert_eq!(g.record("run_python", &a), LoopAction::Continue);
@@ -3877,6 +3988,48 @@ for line in sys.stdin:
             assert_eq!(g.record("scroll", &args), LoopAction::Continue, "call {i}");
             assert_eq!(g.record("get_desktop_state", &json!({})), LoopAction::Continue);
         }
+    }
+
+    #[test]
+    fn loop_guard_spares_productive_repetition() {
+        // The same call whose result changes between repeats is doing something.
+        let mut g = LoopGuard::default();
+        let a = json!({"x": 10, "y": 20});
+        for i in 0..6 {
+            assert_eq!(g.record("click", &a), LoopAction::Continue, "call {i}");
+            g.observe("click", &a, Some(&format!("page {}", i)));
+        }
+
+        // A repeatable tool (scroll) gets one extra repeat before the guard acts.
+        let mut g = LoopGuard::default();
+        let s = json!({"direction": "down", "amount": 300});
+        for i in 0..3 {
+            assert_eq!(g.record("scroll", &s), LoopAction::Continue, "call {i}");
+            g.observe("scroll", &s, Some("the end of the list"));
+        }
+        assert_eq!(g.record("scroll", &s), LoopAction::Nudge(4));
+
+        // A tool that keeps erroring counts as stuck even though the result text differs.
+        let mut g = LoopGuard::default();
+        let c = json!({"code": "import missing"});
+        for i in 0..2 {
+            assert_eq!(g.record("run_python", &c), LoopAction::Continue, "call {i}");
+            g.observe("run_python", &c, Some(&format!("Tool error: boom {i}")));
+        }
+        assert_eq!(g.record("run_python", &c), LoopAction::Nudge(3));
+    }
+
+    #[test]
+    fn loop_outcome_classifies_results() {
+        assert_eq!(loop_outcome(None, "ok"), LoopOutcome::Changed);
+        assert_eq!(loop_outcome(Some("ok"), "ok"), LoopOutcome::Same);
+        assert_eq!(loop_outcome(Some("ok"), "done"), LoopOutcome::Changed);
+        assert_eq!(loop_outcome(Some("Tool error: x"), "Tool error: y"), LoopOutcome::Error);
+        assert_eq!(loop_result_text(&[json!({"type": "image_url"})]), None);
+        assert_eq!(
+            loop_result_text(&[json!({"type": "text", "text": "a"}), json!({"type": "text", "text": "b"})]),
+            Some("a\nb".to_string())
+        );
     }
 
     #[tokio::test]

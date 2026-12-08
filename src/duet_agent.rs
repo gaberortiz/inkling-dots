@@ -892,7 +892,34 @@ const LOOP_IGNORED: &[&str] = &[
 ];
 /// Tools whose repetition is usually intentional (pagination, scrolling through a list).
 /// They get one extra repeat before the guard acts on them.
-const LOOP_REPEATABLE: &[&str] = &["scroll", "type_text"];
+const LOOP_REPEATABLE: &[&str] = &["scroll", "type_text", "press_key"];
+
+/// Keys that are routinely pressed many times in a row on purpose (deleting text,
+/// moving through lists and fields). Their tool result is just an acknowledgement, so an
+/// identical result says nothing about progress; these presses are never counted.
+const LOOP_REPEAT_KEYS: &[&str] = &[
+    "backspace", "delete", "del", "tab", "shift+tab", "up", "down", "left", "right",
+    "arrowup", "arrowdown", "arrowleft", "arrowright", "pageup", "pagedown", "page_up",
+    "page_down", "space", "enter", "return", "escape", "esc",
+];
+
+/// True when this call is intentional repetition that the guard should ignore entirely.
+fn loop_exempt(name: &str, args: &Value) -> bool {
+    if LOOP_IGNORED.contains(&name) {
+        return true;
+    }
+    if name == "press_key" {
+        let key = args
+            .get("key")
+            .or_else(|| args.get("keys"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        return LOOP_REPEAT_KEYS.contains(&key.as_str());
+    }
+    false
+}
 
 /// How many times the same call must run with no progress before it counts as stuck:
 /// once for ordinary tools, twice for repeatable ones (scroll, type_text).
@@ -968,7 +995,7 @@ impl LoopGuard {
     /// Record a call before it runs. A repeat only counts toward a nudge or a stop
     /// when the recent runs of this exact call showed no progress.
     pub fn record(&mut self, name: &str, args: &Value) -> LoopAction {
-        if LOOP_IGNORED.contains(&name) {
+        if loop_exempt(name, args) {
             return LoopAction::Continue;
         }
         let sig = format!("{name}{args}");
@@ -1000,7 +1027,7 @@ impl LoopGuard {
     /// Record how a call turned out. An identical or failed result extends the no-progress
     /// streak; a changed result clears it so productive repetition is not punished.
     pub fn observe(&mut self, name: &str, args: &Value, text: Option<&str>) {
-        if LOOP_IGNORED.contains(&name) {
+        if loop_exempt(name, args) {
             return;
         }
         let sig = format!("{name}{args}");
@@ -4041,6 +4068,16 @@ for line in sys.stdin:
         assert_eq!(scrolls, LOOP_STOP_AT);
         assert!(detail.events.iter().any(|e| e.text.starts_with("Repeating the same step")));
         assert!(seen.is_empty(), "the checker must not run after a loop stop");
+    }
+
+    #[test]
+    fn loop_guard_ignores_repeated_backspace() {
+        let mut g = LoopGuard::default();
+        let args = json!({"key": "BackSpace"});
+        for _ in 0..20 {
+            assert_eq!(g.record("press_key", &args), LoopAction::Continue);
+            g.observe("press_key", &args, Some("Pressed BackSpace"));
+        }
     }
 
     #[tokio::test]

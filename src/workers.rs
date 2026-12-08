@@ -97,10 +97,26 @@ impl WorkerManager {
         if !self.enabled() {
             return;
         }
-        let saved: Vec<WorkerInfo> = std::fs::read(&self.file)
+        let mut saved: Vec<WorkerInfo> = std::fs::read(&self.file)
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
+        // A worker folder that is not in the list (removed by an older version) comes back as a
+        // closed worker, so its chat and desktop files can still be reopened.
+        if let Ok(dir) = std::fs::read_dir(self.cfg.state_dir.join("workers")) {
+            for e in dir.flatten() {
+                let id = e.file_name().to_string_lossy().into_owned();
+                if !id.starts_with('w') || saved.iter().any(|w| w.id == id) {
+                    continue;
+                }
+                let name = std::fs::read_to_string(e.path().join("name"))
+                    .ok()
+                    .map(|n| n.trim().to_string())
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or_else(|| format!("Worker {}", &id[1..]));
+                saved.push(WorkerInfo { id, name, port: 0, closed: true });
+            }
+        }
         // The whole list is in memory before anything starts, so saving never drops an entry.
         self.workers
             .lock()
@@ -202,6 +218,7 @@ impl WorkerManager {
         ensure_desktop(&container, id).await?;
         let state = self.state_dir(id);
         std::fs::create_dir_all(&state)?;
+        let _ = std::fs::write(state.join("name"), &info.name);
         let child = spawn_child(&self.cfg, &info, &container, &state)?;
         info!("worker {id} ({}) on 127.0.0.1:{} with desktop {container}", info.name, info.port);
         let mut workers = self.workers.lock().await;
@@ -242,7 +259,7 @@ impl WorkerManager {
                 .find(|w| w.info.id == id && w.info.closed)
                 .ok_or_else(|| anyhow::anyhow!("no closed worker {id}"))?;
             w.info.closed = false;
-            if used.contains(&w.info.port) {
+            if w.info.port == 0 || used.contains(&w.info.port) {
                 w.info.port = free_port(&used)?;
             }
             self.save(&workers).await;

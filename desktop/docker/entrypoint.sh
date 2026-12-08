@@ -7,6 +7,8 @@ install -d -m 0700 -o hermes -g hermes /run/agent-desktop "$H/.agent-desktop"
 rm -f "$H/.agent-desktop/rfb.sock"
 # A restarted container keeps /tmp, and a stale display lock would stop Xtigervnc from starting.
 rm -f /tmp/.X20-lock /tmp/.X11-unix/X20
+# No Chrome runs yet: a profile lock left by another container (or hostname) would block it.
+rm -f "$H"/.config/google-chrome/Singleton{Lock,Cookie,Socket} "$H"/.config/chromium/Singleton{Lock,Cookie,Socket}
 runuser -u hermes -- env HOME=$H /usr/bin/Xtigervnc :20 -geometry 1280x800 -depth 24 -SecurityTypes None \
   -rfbport -1 -rfbunixpath $H/.agent-desktop/rfb.sock -rfbunixmode 0600 -AlwaysShared -AcceptSetDesktopSize=0 \
   -AcceptCutText=0 -SendCutText=0 -nolisten tcp -auth $H/.agent-desktop/Xauthority &

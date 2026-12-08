@@ -708,6 +708,7 @@ async fn handle_auth_status(State(state): State<AppState>, req: Request<Body>) -
         "authenticated": authenticated,
         "auth_required": state.auth.is_some(),
         "tailscale_enabled": !state.config.tailscale_owner.is_empty(),
+        "version": env!("CARGO_PKG_VERSION"),
     }))
 }
 

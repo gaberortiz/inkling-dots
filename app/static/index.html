@@ -363,6 +363,8 @@
   </div>
 
   <script type="module" src="/static/viewer.js"></script>
+  <div id="app-version" class="app-version" aria-label="Inkling Dots version">Inkling Dots</div>
+  <script>fetch('/api/auth/status').then(r => r.json()).then(d => { if (d.version) document.getElementById('app-version').textContent = 'Inkling Dots v' + d.version; }).catch(() => {});</script>
   <script type="module" src="/static/duet-ui.js"></script>
   <script type="module" src="/static/workers.js"></script>
 </body>

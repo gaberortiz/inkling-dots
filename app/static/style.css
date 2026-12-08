@@ -472,3 +472,6 @@ html.worker body { padding: 0; }
 .msg-queue li small { opacity: .6; }
 .msg-queue button { background: none; border: 0; color: inherit; cursor: pointer; opacity: .6; font-size: 15px; line-height: 1; }
 .msg-queue button:hover { opacity: 1; }
+
+/* Version badge, always visible in the bottom-left corner. */
+.app-version { position: fixed; left: 8px; bottom: 6px; z-index: 9999; font-size: 11px; opacity: .55; pointer-events: none; font-variant-numeric: tabular-nums; }

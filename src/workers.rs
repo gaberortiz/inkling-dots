@@ -119,14 +119,17 @@ impl WorkerManager {
 
     pub async fn list(&self) -> Vec<WorkerStatus> {
         let mut workers = self.workers.lock().await;
-        workers
+        let mut list: Vec<WorkerStatus> = workers
             .iter_mut()
             .map(|w| WorkerStatus {
                 id: w.info.id.clone(),
                 name: w.info.name.clone(),
                 running: w.child.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None))),
             })
-            .collect()
+            .collect();
+        // Tabs keep their order however the workers came up: w1, w2, ... w10.
+        list.sort_by_key(|w| (w.id.len(), w.id.clone()));
+        list
     }
 
     pub async fn port_of(&self, id: &str) -> Option<u16> {

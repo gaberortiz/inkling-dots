@@ -199,7 +199,7 @@ pub struct ModelInfo {
 }
 
 /// The local model ids in `DUET_MODEL`, which may list several separated by commas
-/// (all served by the same llama.cpp router). The first one is the local default.
+/// (all served by the same local Strata endpoint). The first one is the local default.
 pub fn local_model_ids(local_model: &str) -> Vec<String> {
     local_model
         .split(',')
@@ -2875,7 +2875,7 @@ impl DuetAgent {
             "temperature": 0.2,
         });
         if local {
-            // llama.cpp only; hosted APIs may reject unknown fields.
+            // Local engine only (Strata honours it); hosted APIs may reject unknown fields.
             payload["chat_template_kwargs"] = json!({ "enable_thinking": false });
         }
 

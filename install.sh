@@ -101,7 +101,7 @@ doctor() {
     check "freebuff bridge" "curl -fsS http://127.0.0.1:8827/health" "sudo systemctl restart duet-freebuff-bridge"
     check "freebuff signed in" "test -s $HOME/.config/manicode/credentials.json" "run: freebuff login" ;; esac
   case ,${DUET_BRAINS:-}, in *,local,*)
-    check "local model at ${DUET_LLM_URL:-http://127.0.0.1:8084}" "curl -fsS ${DUET_LLM_URL%/chat/completions}/models" "start llama-server (inference/README.md)" ;; esac
+    check "local model at ${DUET_LLM_URL:-http://127.0.0.1:8084}" "curl -fsS ${DUET_LLM_URL%/chat/completions}/models" "sudo systemctl restart inkling-dots-strata (inference/README.md)" ;; esac
   if [ -n "${DUET_CODE_URL:-}" ]; then
     check "coding-session bridge" "curl -fsS ${DUET_CODE_URL%/}/health" "sudo systemctl restart duet-code-bridge"
   fi
@@ -150,7 +150,7 @@ UNIT
 }
 
 undo_install() {
-  for u in inkling-dots duet-freebuff-bridge duet-agy-bridge duet-claude-bridge duet-jcode-bridge duet-code-bridge; do
+  for u in inkling-dots inkling-dots-strata duet-freebuff-bridge duet-agy-bridge duet-claude-bridge duet-jcode-bridge duet-code-bridge; do
     sudo systemctl disable --now "$u" 2>/dev/null || true
     sudo rm -f "/etc/systemd/system/$u.service"
   done
@@ -244,6 +244,14 @@ do_install() {
     fi
     write_unit duet-freebuff-bridge "Freebuff (DeepSeek) brain bridge for Inkling Dots" "$BIN_DIR/duet-freebuff-bridge"
     ;; esac
+  case ,$BRAINS, in *,local,*)
+    say "Setting up Strata for the local brain (tuned to this machine on first use)"
+    python3 "$REPO/inference/strata_engine.py" install || warn "Strata install failed; see inference/README.md"
+    if lspci 2>/dev/null | grep -qiE 'vga.*(amd|ati)|display.*(amd|ati)'; then
+      getent group render | grep -qw "$USER" || sudo usermod -aG render,video "$USER"
+    fi
+    write_unit inkling-dots-strata "Strata local brain for Inkling Dots" "/usr/bin/python3 $REPO/inference/strata_engine.py serve"
+    ;; esac
   case ,$BRAINS, in *,agy,*)
     command -v agy >/dev/null || warn "agy (Antigravity CLI) is not on PATH; the agy brain will error until it is installed and signed in."
     write_unit duet-agy-bridge "Antigravity CLI brain bridge for Inkling Dots" "$BIN_DIR/duet-agy-bridge"
@@ -271,7 +279,7 @@ do_install() {
   fi
   write_unit inkling-dots "Inkling Dots viewer and agent" "$BIN_DIR/inkling-dots"
   sudo systemctl daemon-reload
-  for u in inkling-dots duet-freebuff-bridge duet-agy-bridge duet-claude-bridge duet-jcode-bridge duet-code-bridge; do
+  for u in inkling-dots inkling-dots-strata duet-freebuff-bridge duet-agy-bridge duet-claude-bridge duet-jcode-bridge duet-code-bridge; do
     [ -f "/etc/systemd/system/$u.service" ] && sudo systemctl enable --now "$u" && sudo systemctl restart "$u"
   done
 

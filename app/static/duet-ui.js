@@ -297,7 +297,7 @@ async function refreshSetup() {
     { id: 'claude', name: 'Claude Plan', ok: d.checks.claude.ok, detail: d.checks.claude.detail, login: true },
     { id: 'agy', name: 'Antigravity (agy)', ok: d.checks.agy.ok, detail: d.checks.agy.detail },
     { id: 'jcode', name: 'J-Code Harness', ok: d.checks.jcode.ok, detail: d.checks.jcode.detail, login: true },
-    { id: 'local', name: 'Local llama.cpp', ok: d.checks.local.ok, detail: d.checks.local.detail },
+    { id: 'local', name: 'Local (Strata)', ok: d.checks.local.ok, detail: d.checks.local.detail },
     { id: 'code', name: 'Coding Sessions', ok: d.checks.code.ok, detail: d.checks.code.detail },
   ];
   // Free cloud and router brains: on once their key is in duet.env.

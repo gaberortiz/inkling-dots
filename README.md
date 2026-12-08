@@ -10,7 +10,7 @@ doing it once on screen.
                                           │                                  Xfce · Chrome · cua-driver
                                           └─► DuetAgent ── MCP ─────────────┘
                                                 │  turn loop, takeover lease, checkpoints
-                                                ├─ local     llama.cpp (Inkling-2-Mini, vision + tools)
+                                                ├─ local     Strata (Inkling-2-Mini, vision + tools)
                                                 ├─ freebuff  DeepSeek V4.1 Flash through Freebuff  (duet-freebuff-bridge)
                                                 ├─ agy       Gemini / Claude through Antigravity CLI (duet-agy-bridge)
                                                 ├─ claude    Claude Code CLI on your Claude plan     (duet-claude-bridge)
@@ -151,7 +151,7 @@ the free cloud brains appear when their key is set.
 | Brain | Needs | Notes |
 |---|---|---|
 | `freebuff` | a free Freebuff account | DeepSeek V4.1 Flash with vision, about 15 s a step. The bridge drives the Freebuff terminal app in a hidden tmux pane and selects the model from its `/model` picker (`FREEBUFF_MODEL`). Freebuff is ad-supported; its ads still render in that pane. |
-| `local` | a GPU and llama.cpp | Inkling-2-Mini-Uncensored, fully offline. See [`inference/`](inference/README.md). |
+| `local` | a GPU and Strata (installed and tuned for you) | Inkling-2-Mini-Uncensored, fully offline. See [`inference/`](inference/README.md). |
 | `agy` | the Antigravity CLI, signed in | Gemini 4 Hydrogen, Claude Sonnet 5.5, Claude Opus 5.5. |
 | `claude` | the Claude Code CLI, signed in to a Claude plan | Runs `claude -p` turns through `duet-claude-bridge` on port 8819. |
 | `jcode` | the `jcode` CLI on `PATH` | Runs `jcode run --json` turns through `duet-jcode-bridge` on port 8818. |
@@ -220,7 +220,7 @@ src/                  Rust viewer server, agent loop, lease, teaching, and bridg
 src/providers.rs      free OpenAI-compatible brains (OpenRouter, Gemini, Groq, routers, Ollama, custom)
 app/                  web UI (`static/`) and noVNC integrity manifest
 desktop/              guest-setup.sh, docker/, kvm/create-vm.sh
-inference/            llama.cpp preset for the local Inkling brain
+inference/            Strata engine for the local brain, tuned to the machine
 windows/              install.cmd + install.ps1 (WSL2)
 deploy/lamakina/      in-place update of an existing /opt/agent-hub install
 install.sh            Linux / WSL installer, doctor, uninstall

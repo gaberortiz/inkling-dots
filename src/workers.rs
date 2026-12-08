@@ -102,7 +102,7 @@ impl WorkerManager {
             let me = Arc::clone(self);
             async move {
                 let id = info.id.clone();
-                if let Err(e) = me.start(info).await {
+                if let Err(e) = me.start(info, false).await {
                     warn!("worker {id} did not start: {e}");
                 }
             }
@@ -155,11 +155,12 @@ impl WorkerManager {
             WorkerInfo { id, name, port }
         };
         let status = WorkerStatus { id: info.id.clone(), name: info.name.clone(), running: true };
-        self.start(info).await?;
+        self.start(info, true).await?;
         Ok(status)
     }
 
-    async fn start(self: &Arc<Self>, info: WorkerInfo) -> anyhow::Result<()> {
+    /// `persist`: write the list now. Restoring does not, so a worker still starting is not dropped.
+    async fn start(self: &Arc<Self>, info: WorkerInfo, persist: bool) -> anyhow::Result<()> {
         let container = self.container(&info.id);
         ensure_desktop(&container, &info.id).await?;
         let state = self.state_dir(&info.id);
@@ -169,7 +170,9 @@ impl WorkerManager {
         let mut workers = self.workers.lock().await;
         workers.retain(|w| w.info.id != info.id);
         workers.push(Worker { info, child: Some(child) });
-        self.save(&workers).await;
+        if persist {
+            self.save(&workers).await;
+        }
         Ok(())
     }
 

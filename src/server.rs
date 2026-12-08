@@ -38,6 +38,7 @@ use crate::memory::{LessonInput, MemoryError};
 use crate::rfb_filter::RfbClientFilter;
 use crate::teaching::{StepInput, TeachingSession};
 use crate::vault::{VaultEntryInput, VaultError};
+use crate::workers::WorkerManager;
 
 const COOKIE_NAME: &str = "duet_viewer";
 const SESSION_TTL_SECS: u64 = 86400 * 30;
@@ -86,6 +87,7 @@ pub struct AppState {
     pub sessions: Arc<RwLock<HashMap<String, ViewerSession>>>,
     pub teaching_sessions: Arc<RwLock<HashMap<String, TeachingSession>>>,
     pub static_cache: Arc<HashMap<String, CachedAsset>>,
+    pub workers: Arc<WorkerManager>,
 }
 
 impl AppState {
@@ -117,6 +119,7 @@ impl AppState {
             .expect("failed to build reqwest client");
 
         let static_cache = Arc::new(load_static_cache(&config.app_dir.join("static")));
+        let workers = Arc::new(WorkerManager::new(config.clone()));
 
         Self {
             config,
@@ -128,6 +131,7 @@ impl AppState {
             sessions: Arc::new(RwLock::new(HashMap::new())),
             teaching_sessions: Arc::new(RwLock::new(HashMap::new())),
             static_cache,
+            workers,
         }
     }
 }
@@ -199,6 +203,11 @@ pub fn build_router(state: AppState) -> Router {
         .route("/ws", get(handle_ws_display))
         .route("/websockify", get(handle_ws_display))
         .route("/static/{*path}", get(handle_static))
+        .route("/api/workers", get(handle_workers_list).post(handle_workers_create))
+        .route("/api/workers/{id}", axum::routing::delete(handle_workers_delete))
+        .route("/w/{id}", get(handle_worker_root_redirect))
+        .route("/w/{id}/", any(handle_worker_proxy_root))
+        .route("/w/{id}/{*rest}", any(handle_worker_proxy))
         .layer(axum::extract::DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(middleware::from_fn_with_state(state.clone(), auth_middleware))
         .with_state(state)
@@ -440,7 +449,13 @@ async fn auth_middleware(
         }
     }
 
-    if matches!(method, Method::POST | Method::PUT | Method::PATCH | Method::DELETE) {
+    // A worker under /w/{id}/ checks its own session and CSRF token; the parent has already
+    // authenticated the request and checked its Origin above.
+    let worker_path = path.starts_with("/w/");
+    if worker_path && current.is_none() && state.auth.is_some() && req_headers.get(header::AUTHORIZATION).is_none() {
+        return (StatusCode::UNAUTHORIZED, "Sign in first").into_response();
+    }
+    if !worker_path && matches!(method, Method::POST | Method::PUT | Method::PATCH | Method::DELETE) {
         let csrf_header = req_headers
             .get("x-csrf-token")
             .and_then(|v| v.to_str().ok())
@@ -1959,4 +1974,262 @@ mod tests {
             .unwrap();
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
     }
+}
+
+// ---------------------------------------------------------------------------
+// Workers: tabs that each run their own agent and desktop (src/workers.rs)
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct WorkerCreateReq {
+    #[serde(default)]
+    name: String,
+}
+
+async fn handle_workers_list(State(state): State<AppState>) -> Response {
+    Json(json!({
+        "enabled": state.workers.enabled(),
+        "workers": state.workers.list().await,
+    }))
+    .into_response()
+}
+
+async fn handle_workers_create(
+    State(state): State<AppState>,
+    Json(body): Json<WorkerCreateReq>,
+) -> Response {
+    match state.workers.create(&body.name).await {
+        Ok(w) => Json(json!({ "worker": w })).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+async fn handle_workers_delete(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    match state.workers.remove(&id).await {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => (StatusCode::NOT_FOUND, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+async fn handle_worker_root_redirect(Path(id): Path<String>) -> Redirect {
+    Redirect::to(&format!("/w/{id}/"))
+}
+
+async fn handle_worker_proxy_root(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    req: Request<Body>,
+) -> Response {
+    worker_proxy(state, id, String::new(), req).await
+}
+
+async fn handle_worker_proxy(
+    State(state): State<AppState>,
+    Path((id, rest)): Path<(String, String)>,
+    req: Request<Body>,
+) -> Response {
+    worker_proxy(state, id, rest, req).await
+}
+
+const WORKER_COOKIE_PREFIX: &str = "duet_viewer_";
+
+/// The request's cookies as the worker should see them: its own session cookie under the
+/// normal name, and none of the parent's.
+fn worker_cookie_header(headers: &HeaderMap, id: &str) -> Option<String> {
+    let mine = format!("{WORKER_COOKIE_PREFIX}{id}");
+    for val in headers.get_all(header::COOKIE) {
+        let Ok(s) = val.to_str() else { continue };
+        for part in s.split(';') {
+            if let Some((k, v)) = part.trim().split_once('=') {
+                if k.trim() == mine {
+                    return Some(format!("{COOKIE_NAME}={}", v.trim()));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// A worker's Set-Cookie, renamed and scoped to `/w/{id}/` so it never replaces the parent's.
+fn worker_set_cookie(raw: &str, id: &str) -> Option<String> {
+    let rest = raw.strip_prefix(&format!("{COOKIE_NAME}="))?;
+    let mut parts: Vec<String> = rest
+        .split(';')
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.to_ascii_lowercase().starts_with("path="))
+        .collect();
+    let value = parts.remove(0);
+    let mut out = format!("{WORKER_COOKIE_PREFIX}{id}={value}; Path=/w/{id}/");
+    for p in parts {
+        out.push_str("; ");
+        out.push_str(&p);
+    }
+    Some(out)
+}
+
+fn worker_http_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(5))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("worker proxy client")
+    })
+}
+
+async fn worker_proxy(state: AppState, id: String, rest: String, req: Request<Body>) -> Response {
+    let Some(port) = state.workers.port_of(&id).await else {
+        return (StatusCode::NOT_FOUND, "No such worker").into_response();
+    };
+    let upstream_host = format!("127.0.0.1:{port}");
+    let upstream_origin = format!("http://{upstream_host}");
+    let query = req.uri().query().map(|q| format!("?{q}")).unwrap_or_default();
+    let target_path = format!("/{rest}{query}");
+    let headers = req.headers().clone();
+    let cookie = worker_cookie_header(&headers, &id);
+
+    let is_ws = headers
+        .get(header::UPGRADE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.eq_ignore_ascii_case("websocket"));
+    if is_ws {
+        let (mut parts, _body) = req.into_parts();
+        let ws = match <WebSocketUpgrade as axum::extract::FromRequestParts<AppState>>::from_request_parts(&mut parts, &state).await {
+            Ok(ws) => ws,
+            Err(e) => return e.into_response(),
+        };
+        let url = format!("ws://{upstream_host}{target_path}");
+        let protocols = headers
+            .get(header::SEC_WEBSOCKET_PROTOCOL)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let mut ws = ws.max_message_size(WS_MAX_MSG_BYTES);
+        if let Some(p) = &protocols {
+            ws = ws.protocols(p.split(',').map(|s| s.trim().to_string()).collect::<Vec<_>>());
+        }
+        return ws.on_upgrade(move |socket| async move {
+            worker_ws_bridge(socket, url, upstream_origin, cookie, protocols).await;
+        });
+    }
+
+    let method = req.method().clone();
+    let body = match axum::body::to_bytes(req.into_body(), MAX_BODY_BYTES).await {
+        Ok(b) => b,
+        Err(_) => return (StatusCode::PAYLOAD_TOO_LARGE, "Body too large").into_response(),
+    };
+    let mut out = worker_http_client()
+        .request(method, format!("{upstream_origin}{target_path}"))
+        .header(header::HOST, upstream_host)
+        .body(body);
+    for (k, v) in headers.iter() {
+        let name = k.as_str();
+        if matches!(name, "host" | "cookie" | "origin" | "referer" | "content-length" | "connection" | "authorization")
+        {
+            continue;
+        }
+        out = out.header(k, v);
+    }
+    if headers.contains_key(header::ORIGIN) {
+        out = out.header(header::ORIGIN, &upstream_origin);
+    }
+    if let Some(c) = cookie {
+        out = out.header(header::COOKIE, c);
+    }
+    let resp = match out.send().await {
+        Ok(r) => r,
+        Err(e) => {
+            return (StatusCode::BAD_GATEWAY, format!("Worker {id} is not answering: {e}")).into_response()
+        }
+    };
+    let mut builder = Response::builder().status(resp.status().as_u16());
+    for (k, v) in resp.headers().iter() {
+        let name = k.as_str();
+        if matches!(name, "content-length" | "transfer-encoding" | "connection") {
+            continue;
+        }
+        if name == "set-cookie" {
+            if let Some(c) = v.to_str().ok().and_then(|raw| worker_set_cookie(raw, &id)) {
+                builder = builder.header(header::SET_COOKIE, c);
+            }
+            continue;
+        }
+        if name == "location" {
+            if let Ok(loc) = v.to_str() {
+                if let Some(path) = loc.strip_prefix('/') {
+                    builder = builder.header(header::LOCATION, format!("/w/{id}/{path}"));
+                    continue;
+                }
+            }
+        }
+        builder = builder.header(k, v);
+    }
+    builder
+        .body(Body::from_stream(resp.bytes_stream()))
+        .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response())
+}
+
+async fn worker_ws_bridge(
+    socket: WebSocket,
+    url: String,
+    origin: String,
+    cookie: Option<String>,
+    protocols: Option<String>,
+) {
+    use futures_util::SinkExt;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    use tokio_tungstenite::tungstenite::Message as TMsg;
+
+    let Ok(mut request) = url.as_str().into_client_request() else { return };
+    let h = request.headers_mut();
+    if let Ok(v) = HeaderValue::from_str(&origin) {
+        h.insert(header::ORIGIN, v);
+    }
+    if let Some(c) = cookie.and_then(|c| HeaderValue::from_str(&c).ok()) {
+        h.insert(header::COOKIE, c);
+    }
+    if let Some(p) = protocols.and_then(|p| HeaderValue::from_str(&p).ok()) {
+        h.insert(header::SEC_WEBSOCKET_PROTOCOL, p);
+    }
+    let upstream = match tokio_tungstenite::connect_async(request).await {
+        Ok((s, _)) => s,
+        Err(e) => {
+            warn!("worker websocket {url} failed: {e}");
+            return;
+        }
+    };
+    let (mut up_tx, mut up_rx) = upstream.split();
+    let (mut down_tx, mut down_rx) = socket.split();
+    let to_worker = async {
+        while let Some(Ok(msg)) = down_rx.next().await {
+            let m = match msg {
+                Message::Binary(b) => TMsg::Binary(b),
+                Message::Text(t) => TMsg::Text(t.as_str().into()),
+                Message::Ping(p) => TMsg::Ping(p),
+                Message::Pong(p) => TMsg::Pong(p),
+                Message::Close(_) => break,
+            };
+            if up_tx.send(m).await.is_err() {
+                break;
+            }
+        }
+        let _ = up_tx.close().await;
+    };
+    let to_browser = async {
+        while let Some(Ok(msg)) = up_rx.next().await {
+            let m = match msg {
+                TMsg::Binary(b) => Message::Binary(b),
+                TMsg::Text(t) => Message::Text(t.as_str().into()),
+                TMsg::Ping(p) => Message::Ping(p),
+                TMsg::Pong(p) => Message::Pong(p),
+                TMsg::Close(_) => break,
+                TMsg::Frame(_) => continue,
+            };
+            if down_tx.send(m).await.is_err() {
+                break;
+            }
+        }
+        let _ = down_tx.close().await;
+    };
+    tokio::select! { _ = to_worker => {}, _ = to_browser => {} }
 }

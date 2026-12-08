@@ -430,3 +430,28 @@ html.embedded body { padding: 0; }
 .ubar.full .ubar-fill { background: var(--danger); }
 .ubar-val { font: 500 11.5px/1 var(--mono); color: var(--ink); white-space: nowrap; }
 .limit-pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 999px; background: var(--danger-soft); color: var(--danger); font-size: 12px; font-weight: 500; }
+
+/* Worker tabs: one strip above the app; a worker's own app fills the window below it. */
+.worker-strip { display: flex; align-items: center; gap: 6px; height: 40px; margin-bottom: 8px; overflow-x: auto; }
+.worker-strip[hidden] { display: none; }
+.worker-tab, .worker-add {
+  display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px; flex: none;
+  border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--ink);
+  font: 500 13px var(--font); cursor: pointer;
+}
+.worker-tab[aria-pressed="true"] { background: var(--lime); border-color: var(--lime); color: var(--lime-ink); }
+.worker-add { background: none; border-style: dashed; color: var(--muted); }
+.worker-add:disabled { cursor: progress; }
+.worker-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
+.worker-dot[data-down] { background: var(--danger); }
+.worker-close { margin-left: 2px; opacity: .55; font-size: 15px; line-height: 1; }
+.worker-close:hover { opacity: 1; }
+.has-workers .app { height: calc(100vh - 28px - 48px); }
+.worker-frames iframe {
+  display: block; width: 100%; height: calc(100vh - 28px - 48px); border: 1px solid var(--line);
+  border-radius: var(--r-xl); box-shadow: var(--shadow); background: var(--surface);
+}
+.worker-frames iframe[hidden], .worker-open .app { display: none; }
+/* Inside a worker frame the outer page already draws the window. */
+html.worker body { padding: 0; }
+.worker .app { height: 100vh; border-radius: 0; border: 0; box-shadow: none; }

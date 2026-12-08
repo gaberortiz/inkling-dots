@@ -1,6 +1,8 @@
 // Duet panel: chat with suggestion chips, background tasks, and remote coding sessions.
 const $ = (s) => document.querySelector(s);
 const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
+// Served under /w/{id}/ when this page is a worker tab; every API call goes through that prefix.
+const BASE = (location.pathname.match(/^\/w\/[^/]+(?=\/)/) || [''])[0];
 const D = () => window.__duet || { csrf: '', mine: false, holder: 'agent', control: () => {} };
 
 async function api(path, opts = {}) {
@@ -10,7 +12,7 @@ async function api(path, opts = {}) {
     init.headers['Content-Type'] = 'application/json';
     init.body = JSON.stringify(opts.body || {});
   }
-  const resp = await fetch(path, init);
+  const resp = await fetch(BASE + path, init);
   const text = await resp.text();
   let data = {};
   try { data = text ? JSON.parse(text) : {}; } catch { data = { error: text }; }

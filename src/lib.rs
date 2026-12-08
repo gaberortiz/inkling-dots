@@ -10,3 +10,4 @@ pub mod rfb_filter;
 pub mod server;
 pub mod teaching;
 pub mod vault;
+pub mod workers;

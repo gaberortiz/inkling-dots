@@ -12,7 +12,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Reddit+Sans:wght@400..700&family=JetBrains+Mono:wght@400..500&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/static/style.css">
-  <script>if(location.pathname==='/embed'||window.top!==window.self)document.documentElement.classList.add('embedded');</script>
+  <script>(function(c){if(/^\/w\/[^/]+\//.test(location.pathname))c.add('worker');else if(location.pathname==='/embed'||window.top!==window.self)c.add('embedded');})(document.documentElement.classList);</script>
   <script>try{var t=localStorage.getItem('duet-theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t;}catch(e){}</script>
 </head>
 <body>
@@ -363,5 +363,6 @@
 
   <script type="module" src="/static/viewer.js"></script>
   <script type="module" src="/static/duet-ui.js"></script>
+  <script type="module" src="/static/workers.js"></script>
 </body>
 </html>

@@ -81,6 +81,11 @@ async fn main() -> Result<()> {
     let agent = Arc::new(server::create_agent(&cfg));
 
     let state = AppState::new(cfg.clone(), auth, agent.clone());
+    let workers = state.workers.clone();
+    {
+        let workers = workers.clone();
+        tokio::spawn(async move { workers.restore().await });
+    }
     let app = server::build_router(state);
 
     let bind_addr = format!("{}:{}", cfg.bind_host, cfg.bind_port);
@@ -101,6 +106,7 @@ async fn main() -> Result<()> {
     .await
     .context("server error")?;
 
+    workers.shutdown().await;
     agent.shutdown().await;
     info!("inkling-dots stopped");
     Ok(())

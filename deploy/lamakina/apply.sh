@@ -18,7 +18,7 @@ sudo cp -a "$DEST" "$backup"
 echo "Backed up to $backup"
 sudo install -m 755 "$REPO/target/release/inkling-dots" "$DEST/inkling-dots"
 cd "$REPO/app"
-sudo install -m 644 static/index.html static/style.css static/viewer.js static/duet-ui.js static/login.html static/login.css static/login.js "$DEST/static/"
+sudo install -m 644 static/index.html static/style.css static/viewer.js static/duet-ui.js static/login.html static/login.css static/login.js static/workers.js "$DEST/static/"
 sudo install -d /etc/systemd/system/agent-hub-desktop-viewer.service.d
 # The pre-rename drop-in sorts after inkling-dots.conf and would keep starting the old binary.
 sudo rm -f /etc/systemd/system/agent-hub-desktop-viewer.service.d/inkling-duet.conf
@@ -102,3 +102,12 @@ sleep 4
 systemctl is-active agent-hub-desktop-viewer
 curl -fsS http://127.0.0.1:8827/health && echo
 [ -s "$HOME/.config/manicode/credentials.json" ] || echo "Next: run 'freebuff login' once so the DeepSeek brain can sign in."
+
+# Extra Docker instances (see README "Multiple instances"). On LaMakina they sit beside the VM one,
+# bind the Tailscale IP, reuse the main viewer login, and get their own `tailscale serve` HTTPS port:
+#   S=~/.local/share/inkling-dots/instances/work; mkdir -p $S
+#   sudo install -m 600 -o $USER /etc/agent-hub/desktop-viewer-auth.json $S/viewer-auth.json
+#   DUET_ENV_FILE=/etc/inkling-dots.env ./install.sh --instance work --bind 100.82.231.104
+#   tailscale serve --bg --https=8450 http://100.82.231.104:8900
+# then add DUET_TAILSCALE_HOST=<machine>.ts.net:8450 and that origin to DUET_ALLOWED_ORIGINS in
+# ~/.config/inkling-dots/instances/work.env. Rebuilt binaries reach them on: sudo systemctl restart inkling-dots-work

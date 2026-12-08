@@ -1,6 +1,8 @@
 // Duet panel: chat with suggestion chips, background tasks, and remote coding sessions.
 const $ = (s) => document.querySelector(s);
 const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
+// Served under /w/{id}/ when this page is a worker tab; every API call goes through that prefix.
+const BASE = (location.pathname.match(/^\/w\/[^/]+(?=\/)/) || [''])[0];
 const D = () => window.__duet || { csrf: '', mine: false, holder: 'agent', control: () => {} };
 
 async function api(path, opts = {}) {
@@ -10,7 +12,7 @@ async function api(path, opts = {}) {
     init.headers['Content-Type'] = 'application/json';
     init.body = JSON.stringify(opts.body || {});
   }
-  const resp = await fetch(path, init);
+  const resp = await fetch(BASE + path, init);
   const text = await resp.text();
   let data = {};
   try { data = text ? JSON.parse(text) : {}; } catch { data = { error: text }; }
@@ -99,9 +101,44 @@ const STATUS_TEXT = { idle: 'idle', waiting: 'waiting for desktop', running: 'wo
 
 function brainName() { const o = model.options[model.selectedIndex]; return o ? o.textContent.split(' · ')[0] : 'Dots'; }
 
-async function sendChat(text) {
+// ---------- Message queue ----------
+// Messages sent while the agent is busy wait here and go out one by one when it is idle.
+const queueBox = $('#duet-queue');
+let msgQueue = [], dispatching = false, lastStatus = 'idle';
+try { msgQueue = JSON.parse(localStorage.getItem('duet-queue') || '[]'); } catch {}
+function saveQueue() { try { localStorage.setItem('duet-queue', JSON.stringify(msgQueue)); } catch {} }
+function renderQueue() {
+  queueBox.innerHTML = '';
+  queueBox.hidden = !msgQueue.length;
+  msgQueue.forEach((m, i) => {
+    const li = el('li');
+    li.append(el('small', null, `Queued ${i + 1}`), el('span', null, m));
+    li.title = m;
+    const x = el('button', null, '\u00d7');
+    x.type = 'button'; x.setAttribute('aria-label', 'Remove queued message');
+    x.onclick = () => { msgQueue.splice(i, 1); saveQueue(); renderQueue(); };
+    li.append(x);
+    queueBox.append(li);
+  });
+}
+function isBusy(st) { return st === 'running' || st === 'paused_human' || st === 'waiting'; }
+async function drainQueue(st) {
+  if (dispatching || !msgQueue.length || st !== 'idle') return;
+  dispatching = true;
+  const next = msgQueue.shift(); saveQueue(); renderQueue();
+  try { await sendChat(next, true); } finally { dispatching = false; }
+}
+renderQueue();
+
+async function sendChat(text, fromQueue = false) {
   const prompt = (text ?? input.value).trim();
   if (!prompt) return;
+  if (!background && !fromQueue && (isBusy(lastStatus) || msgQueue.length)) {
+    msgQueue.push(prompt); saveQueue(); renderQueue();
+    if (text == null) input.value = '';
+    toast('Queued. It will be sent when the current step finishes.');
+    return;
+  }
   sendBtn.disabled = true;
   try {
     if (background) {
@@ -115,7 +152,10 @@ async function sendChat(text) {
     }
     if (text == null) input.value = '';
     refreshChat();
-  } catch (e) { toast(e.message); } finally { sendBtn.disabled = false; }
+  } catch (e) {
+    if (fromQueue) { msgQueue.unshift(prompt); saveQueue(); renderQueue(); }
+    toast(e.message);
+  } finally { sendBtn.disabled = false; }
 }
 
 function chatChips(st) {
@@ -148,9 +188,11 @@ async function refreshChat() {
   const st = data.status || 'idle';
   status.textContent = STATUS_TEXT[st] || st;
   status.className = 'duet-badge' + (st === 'running' ? ' running' : (st === 'paused_human' || st === 'waiting' ? ' paused' : ''));
-  const busy = st === 'running' || st === 'paused_human' || st === 'waiting';
+  const busy = isBusy(st);
+  lastStatus = st;
   stopBtn.disabled = !busy;
-  sendBtn.disabled = busy && !background;
+  sendBtn.disabled = false;
+  drainQueue(st);
   if (!modelsLoaded && data.models?.length) {
     model.innerHTML = '';
     for (const m of data.models) { const o = el('option', null, m.label || m.id); o.value = m.id; model.append(o); }
@@ -295,7 +337,7 @@ async function refreshSetup() {
     { id: 'claude', name: 'Claude Plan', ok: d.checks.claude.ok, detail: d.checks.claude.detail, login: true },
     { id: 'agy', name: 'Antigravity (agy)', ok: d.checks.agy.ok, detail: d.checks.agy.detail },
     { id: 'jcode', name: 'J-Code Harness', ok: d.checks.jcode.ok, detail: d.checks.jcode.detail, login: true },
-    { id: 'local', name: 'Local llama.cpp', ok: d.checks.local.ok, detail: d.checks.local.detail },
+    { id: 'local', name: 'Local (Strata)', ok: d.checks.local.ok, detail: d.checks.local.detail },
     { id: 'code', name: 'Coding Sessions', ok: d.checks.code.ok, detail: d.checks.code.detail },
   ];
   // Free cloud and router brains: on once their key is in duet.env.

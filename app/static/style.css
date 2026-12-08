@@ -430,3 +430,48 @@ html.embedded body { padding: 0; }
 .ubar.full .ubar-fill { background: var(--danger); }
 .ubar-val { font: 500 11.5px/1 var(--mono); color: var(--ink); white-space: nowrap; }
 .limit-pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 999px; background: var(--danger-soft); color: var(--danger); font-size: 12px; font-weight: 500; }
+
+/* Worker tabs: one strip above the app; a worker's own app fills the window below it. */
+.worker-strip { display: flex; align-items: center; gap: 6px; height: 40px; margin-bottom: 8px; overflow-x: auto; }
+.worker-strip[hidden] { display: none; }
+.worker-tab, .worker-add {
+  display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px; flex: none;
+  border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--ink);
+  font: 500 13px var(--font); cursor: pointer;
+}
+.worker-tab[aria-pressed="true"] { background: var(--lime); border-color: var(--lime); color: var(--lime-ink); }
+.worker-add { background: none; border-style: dashed; color: var(--muted); }
+.worker-add:disabled { cursor: progress; }
+.worker-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
+.worker-dot[data-down] { background: var(--danger); }
+.worker-close { margin-left: 2px; opacity: .55; font-size: 15px; line-height: 1; }
+.worker-close:hover { opacity: 1; }
+.has-workers .app { height: calc(100vh - 28px - 48px); }
+.worker-frames iframe {
+  display: block; width: 100%; height: calc(100vh - 28px - 48px); border: 1px solid var(--line);
+  border-radius: var(--r-xl); box-shadow: var(--shadow); background: var(--surface);
+}
+.worker-frames iframe[hidden], .worker-open .app { display: none; }
+/* Inside a worker frame the outer page already draws the window. */
+html.worker body { padding: 0; }
+.worker .app { height: 100vh; border-radius: 0; border: 0; box-shadow: none; }
+.worker-closed { position: relative; flex: none; margin-left: auto; }
+.worker-closed summary { list-style: none; cursor: pointer; height: 32px; display: inline-flex; align-items: center; padding: 0 12px; border-radius: 999px; color: var(--muted); font: 500 13px var(--font); }
+.worker-closed summary::-webkit-details-marker { display: none; }
+.worker-closed[open] summary { background: var(--surface); border: 1px solid var(--line); }
+.worker-closed-list { position: absolute; right: 0; top: 38px; z-index: 20; display: flex; flex-direction: column; min-width: 200px; padding: 6px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md); box-shadow: var(--shadow); }
+.worker-closed-list button { text-align: left; padding: 8px 10px; border: 0; border-radius: var(--r-sm); background: none; color: var(--ink); font: 500 13px var(--font); cursor: pointer; }
+.worker-closed-list button:hover { background: var(--raised); }
+.worker-strip { overflow: visible; }
+
+/* Message queue: messages typed while the agent is busy, sent in order when it is idle. */
+.msg-queue { list-style: none; margin: 0; padding: 0 18px 8px; display: flex; flex-direction: column; gap: 4px; }
+.msg-queue[hidden] { display: none; }
+.msg-queue li { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border: 1px dashed var(--muted); border-radius: 10px; font-size: 13px; }
+.msg-queue li span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.msg-queue li small { opacity: .6; }
+.msg-queue button { background: none; border: 0; color: inherit; cursor: pointer; opacity: .6; font-size: 15px; line-height: 1; }
+.msg-queue button:hover { opacity: 1; }
+
+/* Version badge, always visible in the bottom-left corner. */
+.app-version { position: fixed; left: 8px; bottom: 6px; z-index: 9999; font-size: 11px; opacity: .55; pointer-events: none; font-variant-numeric: tabular-nums; }

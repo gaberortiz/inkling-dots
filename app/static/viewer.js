@@ -1,5 +1,6 @@
 import RFB from './novnc/core/rfb.js';
 
+const BASE = (location.pathname.match(/^\/w\/[^/]+(?=\/)/) || [''])[0];
 let rfb, csrf = '', connected = false, isTeaching = false;
 let stepCount = 0;
 
@@ -39,7 +40,7 @@ function getSid() {
 
 async function refresh() {
   const sid = getSid();
-  const response = await fetch('/api/session' + (sid ? '?sid=' + encodeURIComponent(sid) : ''));
+  const response = await fetch(BASE + '/api/session' + (sid ? '?sid=' + encodeURIComponent(sid) : ''));
   if (!response.ok) throw new Error('Sign in to the viewer again.');
   const state = await response.json();
   csrf = state.csrf;
@@ -85,7 +86,7 @@ async function connect() {
   connected = false;
   await refresh();
   const sid = getSid();
-  const wsUrl = (location.protocol === 'https:' ? 'wss' : 'ws') + '://' + location.host + '/ws' + (sid ? '?sid=' + encodeURIComponent(sid) : '');
+  const wsUrl = (location.protocol === 'https:' ? 'wss' : 'ws') + '://' + location.host + BASE + '/ws' + (sid ? '?sid=' + encodeURIComponent(sid) : '');
   rfb = new RFB(screenEl, wsUrl);
   rfb.scaleViewport = true;
   rfb.background = getComputedStyle(document.documentElement).getPropertyValue('--screen').trim() || "#000";
@@ -121,7 +122,7 @@ function escapeHtml(text) {
 }
 
 async function control(action) {
-  const response = await fetch('/api/control/' + action, {
+  const response = await fetch(BASE + '/api/control/' + action, {
     method: 'POST',
     headers: { 'X-CSRF-Token': csrf },
   });
@@ -133,7 +134,7 @@ async function control(action) {
 async function recordStep(stepData) {
   if (!isTeaching) return;
   try {
-    const response = await fetch('/api/teaching/step', {
+    const response = await fetch(BASE + '/api/teaching/step', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -238,7 +239,7 @@ startTeachConfirmBtn.onclick = async () => {
   }
   startTeachConfirmBtn.disabled = true;
   try {
-    const response = await fetch('/api/teaching/start', {
+    const response = await fetch(BASE + '/api/teaching/start', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -267,7 +268,7 @@ finishTeachBtn.onclick = async () => {
   finishTeachBtn.textContent = 'Saving…';
 
   try {
-    const response = await fetch('/api/teaching/finish', {
+    const response = await fetch(BASE + '/api/teaching/finish', {
       method: 'POST',
       headers: { 'X-CSRF-Token': csrf },
     });
@@ -294,7 +295,7 @@ finishTeachBtn.onclick = async () => {
 cancelTeachBtn.onclick = async () => {
   if (!confirm('Cancel this demonstration without saving?')) return;
   try {
-    await fetch('/api/teaching/cancel', {
+    await fetch(BASE + '/api/teaching/cancel', {
       method: 'POST',
       headers: { 'X-CSRF-Token': csrf },
     });

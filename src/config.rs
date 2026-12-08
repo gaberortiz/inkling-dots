@@ -20,6 +20,9 @@ pub const DEFAULT_CODE_AGENTS: &str =
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     pub app_dir: PathBuf,
+    /// Instance name (`DUET_INSTANCE`); empty for the default instance. Named instances get their
+    /// own state dir, desktop container and port so several can run side by side.
+    pub instance: String,
     pub state_dir: PathBuf,
 
     // Viewer HTTP listener
@@ -144,16 +147,23 @@ where
             })
         })
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("app"));
-    let default_state_dir = home.join(".local/share/inkling-dots");
+    let instance = sanitize_instance(&env_or("DUET_INSTANCE", ""));
+    let base_state_dir = home.join(".local/share/inkling-dots");
+    let default_state_dir = if instance.is_empty() {
+        base_state_dir
+    } else {
+        base_state_dir.join("instances").join(&instance)
+    };
     let state_dir = PathBuf::from(env_or(
         "DUET_STATE_DIR",
         &default_state_dir.to_string_lossy(),
     ));
 
     let bind_host = env_or("DUET_BIND_HOST", "127.0.0.1");
-    let bind_port: u16 = env_or("DUET_BIND_PORT", "8815")
+    let default_port = default_port_for(&instance);
+    let bind_port: u16 = env_or("DUET_BIND_PORT", &default_port.to_string())
         .parse()
-        .unwrap_or(8815);
+        .unwrap_or(default_port);
 
     let default_hosts = format!("localhost:{bind_port},127.0.0.1:{bind_port}");
     let public_hosts = list_or("DUET_PUBLIC_HOSTS", &default_hosts);
@@ -173,7 +183,12 @@ where
             .collect();
 
     let transport = env_or("DUET_TRANSPORT", "docker");
-    let docker_name = env_or("DUET_DOCKER_NAME", "inkling-dots-desktop");
+    let default_docker = if instance.is_empty() {
+        "inkling-dots-desktop".to_string()
+    } else {
+        format!("inkling-dots-desktop-{instance}")
+    };
+    let docker_name = env_or("DUET_DOCKER_NAME", &default_docker);
     let ssh_target = env_or("DUET_SSH_TARGET", "hermes@192.168.122.50");
     let ssh_key = PathBuf::from(env_or(
         "DUET_SSH_KEY",
@@ -235,6 +250,7 @@ where
 
     Config {
         app_dir,
+        instance,
         state_dir,
         bind_host,
         bind_port,
@@ -379,6 +395,36 @@ impl Config {
     }
 }
 
+/// Keep instance names safe for paths, container names and systemd units: `[a-z0-9-]`, max 32.
+/// "default" means the unnamed instance.
+pub fn sanitize_instance(raw: &str) -> String {
+    let name: String = raw
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let name = name.trim_matches('-');
+    let name: String = name.chars().take(32).collect();
+    if name == "default" {
+        String::new()
+    } else {
+        name.trim_end_matches('-').to_string()
+    }
+}
+
+/// Default viewer port: 8815 for the default instance, otherwise a stable port in 8900..8999
+/// derived from the name (set `DUET_BIND_PORT` to pick one yourself).
+pub fn default_port_for(instance: &str) -> u16 {
+    if instance.is_empty() {
+        return 8815;
+    }
+    let hash = instance
+        .bytes()
+        .fold(2166136261u32, |h, b| (h ^ u32::from(b)).wrapping_mul(16777619));
+    8900 + (hash % 100) as u16
+}
+
 fn parse_code_agents(raw: &str) -> HashMap<String, String> {
     let mut map = HashMap::new();
     for pair in raw.split(',') {
@@ -452,6 +498,31 @@ mod tests {
                 .find(|(k, _)| *k == key)
                 .map(|(_, v)| (*v).to_string())
         }
+    }
+
+    #[test]
+    fn named_instance_scopes_defaults() {
+        let cfg = load_config_from(map_env(&[("HOME", "/h"), ("DUET_INSTANCE", " Work_2 ")]));
+        assert_eq!(cfg.instance, "work-2");
+        assert_eq!(
+            cfg.state_dir,
+            PathBuf::from("/h/.local/share/inkling-dots/instances/work-2")
+        );
+        assert_eq!(cfg.docker_name, "inkling-dots-desktop-work-2");
+        assert_eq!(cfg.bind_port, default_port_for("work-2"));
+        assert!((8900..9000).contains(&cfg.bind_port));
+        assert_eq!(cfg.agent_sock, cfg.state_dir.join("duet-agent.sock"));
+
+        let cfg = load_config_from(map_env(&[
+            ("HOME", "/h"),
+            ("DUET_INSTANCE", "work"),
+            ("DUET_BIND_PORT", "8850"),
+        ]));
+        assert_eq!(cfg.bind_port, 8850);
+        assert_eq!(cfg.public_hosts[0], "localhost:8850");
+
+        assert_eq!(sanitize_instance("default"), "");
+        assert_eq!(sanitize_instance("--a b--"), "a-b");
     }
 
     #[test]

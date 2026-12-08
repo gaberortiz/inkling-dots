@@ -12,7 +12,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Reddit+Sans:wght@400..700&family=JetBrains+Mono:wght@400..500&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/static/style.css">
-  <script>if(location.pathname==='/embed'||window.top!==window.self)document.documentElement.classList.add('embedded');</script>
+  <script>(function(c){if(/^\/w\/[^/]+\//.test(location.pathname))c.add('worker');else if(location.pathname==='/embed'||window.top!==window.self)c.add('embedded');})(document.documentElement.classList);</script>
   <script>try{var t=localStorage.getItem('duet-theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t;}catch(e){}</script>
 </head>
 <body>
@@ -97,6 +97,7 @@
           <div class="duet-empty">Tell Dots what to do in the desktop. Take over at any point to sign in or pass a code, then hand back.</div>
         </div>
         <div id="duet-chips" class="chips" aria-label="Suggestions"></div>
+        <ol id="duet-queue" class="msg-queue" aria-label="Queued messages" hidden></ol>
         <form id="duet-form" class="composer">
           <label class="visually-hidden" for="duet-input">Message Dots</label>
           <textarea id="duet-input" rows="2" placeholder="New message"></textarea>
@@ -362,6 +363,9 @@
   </div>
 
   <script type="module" src="/static/viewer.js"></script>
+  <div id="app-version" class="app-version" aria-label="Inkling Dots version">Inkling Dots</div>
+  <script>fetch('/api/auth/status').then(r => r.json()).then(d => { if (d.version) document.getElementById('app-version').textContent = 'Inkling Dots v' + d.version; }).catch(() => {});</script>
   <script type="module" src="/static/duet-ui.js"></script>
+  <script type="module" src="/static/workers.js"></script>
 </body>
 </html>

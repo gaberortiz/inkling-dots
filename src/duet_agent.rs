@@ -318,6 +318,138 @@ pub fn provider_models(providers: &[Provider]) -> Vec<ModelInfo> {
     out
 }
 
+/// Health of one brain backend, keyed by brain id (`claude`, `local`, `openrouter`, ...).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct BrainHealth {
+    pub available: bool,
+    pub reason: String,
+}
+
+/// A Brain menu entry with its live availability (`/api/duet/state`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelStatus {
+    #[serde(flatten)]
+    pub info: ModelInfo,
+    pub available: bool,
+    #[serde(default)]
+    pub reason: String,
+}
+
+/// Bridge brains served by a local HTTP bridge process.
+pub const BRIDGE_BRAINS: &[&str] = &["agy", "freebuff", "claude", "jcode"];
+
+/// Human label and the command that fixes a down bridge.
+pub fn bridge_fix(brain: &str) -> (&'static str, String) {
+    let label = match brain {
+        "agy" => "Antigravity",
+        "freebuff" => "Freebuff",
+        "claude" => "Claude",
+        "jcode" => "J-Code",
+        _ => "Bridge",
+    };
+    (label, format!("sudo systemctl restart duet-{brain}-bridge"))
+}
+
+/// `http://host:port/turn` -> `http://host:port/health`.
+pub fn bridge_health_url(turn_url: &str) -> String {
+    let base = turn_url.trim_end_matches('/');
+    let base = base.strip_suffix("/turn").unwrap_or(base);
+    format!("{base}/health")
+}
+
+/// `.../v1/chat/completions` -> `.../v1/models`.
+pub fn llm_models_url(chat_url: &str) -> String {
+    let base = chat_url.trim_end_matches('/');
+    let base = base.strip_suffix("/chat/completions").unwrap_or(base);
+    format!("{base}/models")
+}
+
+/// Judge a bridge `/health` reply: HTTP success and JSON `ok == true`.
+pub fn judge_bridge_health(brain: &str, reply: Result<(u16, String), String>) -> BrainHealth {
+    let (label, fix) = bridge_fix(brain);
+    let down = |why: String| BrainHealth {
+        available: false,
+        reason: format!("{label} bridge {why}: {fix}"),
+    };
+    match reply {
+        Err(_) => down("not running".to_string()),
+        Ok((code, _)) if !(200..300).contains(&code) => down(format!("returned HTTP {code}")),
+        Ok((_, body)) => {
+            let v: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+            if v.get("ok").and_then(Value::as_bool) == Some(true) {
+                BrainHealth { available: true, reason: String::new() }
+            } else {
+                let detail = v
+                    .get("error")
+                    .or_else(|| v.get("reason"))
+                    .and_then(Value::as_str)
+                    .map(|s| format!(" ({})", truncate_chars(s, 120)))
+                    .unwrap_or_default();
+                down(format!("is unhealthy{detail}"))
+            }
+        }
+    }
+}
+
+/// Judge the local engine's `GET /models` reply.
+pub fn judge_local_health(reply: Result<(u16, String), String>) -> BrainHealth {
+    match reply {
+        Ok((code, _)) if (200..300).contains(&code) => BrainHealth { available: true, reason: String::new() },
+        Ok((code, _)) => BrainHealth {
+            available: false,
+            reason: format!("local model server returned HTTP {code}: check DUET_LLM_URL / the local engine"),
+        },
+        Err(_) => BrainHealth {
+            available: false,
+            reason: "local model server not reachable: start the local engine or fix DUET_LLM_URL".to_string(),
+        },
+    }
+}
+
+/// A provider is usable when enabled and, if it needs one, has a key.
+pub fn judge_provider_health(p: &Provider) -> BrainHealth {
+    if p.needs_key && p.api_key.trim().is_empty() {
+        BrainHealth {
+            available: false,
+            reason: format!("{} has no API key: add it to duet.env and restart", p.label),
+        }
+    } else if !p.enabled {
+        BrainHealth { available: false, reason: format!("{} is disabled", p.label) }
+    } else {
+        BrainHealth { available: true, reason: String::new() }
+    }
+}
+
+/// Merge health into the model list. Unknown brains (not probed yet) count as available.
+pub fn models_with_health(
+    models: &[ModelInfo],
+    health: &HashMap<String, BrainHealth>,
+    providers: &[Provider],
+) -> Vec<ModelStatus> {
+    models
+        .iter()
+        .map(|m| {
+            let h = if m.id == FREE_AUTO_ID {
+                let any = providers
+                    .iter()
+                    .filter(|p| p.enabled)
+                    .any(|p| health.get(&p.id).map_or(true, |h| h.available));
+                if any {
+                    BrainHealth { available: true, reason: String::new() }
+                } else {
+                    BrainHealth { available: false, reason: "no free provider is available".to_string() }
+                }
+            } else {
+                health.get(&brain_of(&m.id)).cloned().unwrap_or(BrainHealth {
+                    available: true,
+                    reason: String::new(),
+                })
+            };
+            ModelStatus { info: m.clone(), available: h.available, reason: h.reason }
+        })
+        .collect()
+}
+
 /// Choose the default model id.
 pub fn default_model(default_brain: &str, available: &[ModelInfo], local_model: &str) -> String {
     if !default_brain.is_empty() {
@@ -693,7 +825,7 @@ pub struct DesktopStatus {
 pub struct AgentStateResponse {
     pub status: RunStatus,
     pub model: String,
-    pub models: Vec<ModelInfo>,
+    pub models: Vec<ModelStatus>,
     pub human_holds: bool,
     pub events: Vec<AgentEvent>,
     pub suggestions: Vec<String>,
@@ -1580,6 +1712,8 @@ pub struct DuetAgent {
     free_cursor: Arc<std::sync::atomic::AtomicUsize>,
     /// How this agent deploys other agents (set by the server once workers are known).
     delegator: Arc<std::sync::OnceLock<crate::delegate::Delegator>>,
+    /// Latest probe result per brain id, filled by `start_health_prober`.
+    health: Arc<std::sync::RwLock<HashMap<String, BrainHealth>>>,
 }
 
 fn load_tasks_from_disk(path: &PathBuf) -> HashMap<String, Run> {
@@ -1695,7 +1829,84 @@ impl DuetAgent {
             usage: Arc::new(std::sync::Mutex::new(HashMap::new())),
             free_cursor: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             delegator: Arc::new(std::sync::OnceLock::new()),
+            health: Arc::new(std::sync::RwLock::new(HashMap::new())),
         }
+    }
+
+    /// Probe every brain once now and then every 30 seconds in the background.
+    pub fn start_health_prober(&self) {
+        let Ok(rt) = tokio::runtime::Handle::try_current() else { return };
+        let agent = self.clone();
+        rt.spawn(async move {
+            loop {
+                agent.probe_health().await;
+                tokio::time::sleep(Duration::from_secs(30)).await;
+            }
+        });
+    }
+
+    async fn http_get(&self, url: &str) -> Result<(u16, String), String> {
+        let resp = self
+            .http
+            .get(url)
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        let code = resp.status().as_u16();
+        Ok((code, resp.text().await.unwrap_or_default()))
+    }
+
+    /// Check each brain that has a model in the menu and store the results.
+    pub async fn probe_health(&self) {
+        let mut brains: Vec<String> = Vec::new();
+        for m in &self.available_models {
+            let b = brain_of(&m.id);
+            if m.id != FREE_AUTO_ID && !brains.contains(&b) {
+                brains.push(b);
+            }
+        }
+        let mut out = HashMap::new();
+        for p in &self.config.providers {
+            out.insert(p.id.clone(), judge_provider_health(p));
+        }
+        for b in brains {
+            let h = if BRIDGE_BRAINS.contains(&b.as_str()) {
+                let url = bridge_health_url(self.bridge_url(&b).unwrap_or_default());
+                judge_bridge_health(&b, self.http_get(&url).await)
+            } else if b == "local" {
+                judge_local_health(self.http_get(&llm_models_url(&self.config.llm_url)).await)
+            } else {
+                continue;
+            };
+            if !h.available {
+                warn!(brain = %b, reason = %h.reason, "brain unavailable");
+            }
+            out.insert(b, h);
+        }
+        if let Ok(mut g) = self.health.write() {
+            *g = out;
+        }
+    }
+
+    fn bridge_url(&self, brain: &str) -> Option<&str> {
+        Some(match brain {
+            "agy" => &self.config.agy_url,
+            "freebuff" => &self.config.freebuff_url,
+            "claude" => &self.config.claude_url,
+            "jcode" => &self.config.jcode_url,
+            _ => return None,
+        })
+    }
+
+    fn health_of(&self, brain: &str) -> Option<BrainHealth> {
+        self.health.read().ok()?.get(brain).cloned()
+    }
+
+    /// Models with their current availability.
+    pub fn model_statuses(&self) -> Vec<ModelStatus> {
+        let h = self.health.read().map(|g| g.clone()).unwrap_or_default();
+        models_with_health(&self.available_models, &h, &self.config.providers)
     }
 
     fn save_chat(&self, chat: &Run) {
@@ -1743,7 +1954,7 @@ impl DuetAgent {
         AgentStateResponse {
             status: guard.chat.status,
             model: guard.chat.model.clone(),
-            models: self.available_models.clone(),
+            models: self.model_statuses(),
             human_holds: (self.human_holds)(),
             events: guard.chat.events.clone(),
             suggestions: guard.chat.suggestions.clone(),
@@ -2854,6 +3065,17 @@ impl DuetAgent {
         sent_count: usize,
     ) -> Result<LlmTurnOutput, AgentError> {
         let brain = model.split(':').next().unwrap_or("");
+        if model != FREE_AUTO_ID {
+            if let Some(h) = self.health_of(&brain_of(model)) {
+                if !h.available {
+                    // Re-check once so a just-restarted backend is not refused.
+                    self.probe_health().await;
+                    if let Some(h) = self.health_of(&brain_of(model)).filter(|h| !h.available) {
+                        return Err(AgentError::Bridge(format!("Brain unavailable. {}", h.reason)));
+                    }
+                }
+            }
+        }
         if brain == "agy" || brain == "freebuff" || brain == "claude" || brain == "jcode" {
             return self
                 .call_bridge(brain, model, sys_prompt, messages, conv_id, sent_count)
@@ -2892,7 +3114,12 @@ impl DuetAgent {
         cheap: bool,
     ) -> Result<LlmTurnOutput, AgentError> {
         use std::sync::atomic::Ordering;
-        let enabled: Vec<&Provider> = self.config.providers.iter().filter(|p| p.enabled).collect();
+        let enabled: Vec<&Provider> = self
+            .config
+            .providers
+            .iter()
+            .filter(|p| p.enabled && self.health_of(&p.id).map_or(true, |h| h.available))
+            .collect();
         if enabled.is_empty() {
             return Err(AgentError::Bridge(
                 "No free provider is set up. Add a key such as OPENROUTER_API_KEY to duet.env and restart.".to_string(),
@@ -3918,6 +4145,69 @@ mod tests {
         assert_eq!(out.content, "hello from b");
         let direct = agent.call_llm("b:m", "sys", &mut msgs, None, 0).await.unwrap();
         assert_eq!(direct.content, "hello from b");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn health_urls_are_derived() {
+        assert_eq!(bridge_health_url("http://127.0.0.1:8819/turn"), "http://127.0.0.1:8819/health");
+        assert_eq!(llm_models_url("http://h:1/v1/chat/completions"), "http://h:1/v1/models");
+    }
+
+    #[test]
+    fn bridge_health_requires_ok_true() {
+        assert!(judge_bridge_health("claude", Ok((200, r#"{"ok":true}"#.into()))).available);
+        let bad = judge_bridge_health("freebuff", Ok((200, r#"{"ok":false,"error":"tmux missing"}"#.into())));
+        assert!(!bad.available && bad.reason.contains("tmux missing"));
+        let down = judge_bridge_health("claude", Err("refused".into()));
+        assert!(down.reason.contains("sudo systemctl restart duet-claude-bridge"));
+        assert!(!judge_bridge_health("agy", Ok((500, String::new()))).available);
+        assert!(!judge_local_health(Err("x".into())).available);
+        assert!(judge_local_health(Ok((200, "{}".into()))).available);
+    }
+
+    #[test]
+    fn models_payload_marks_unavailable_and_free_auto() {
+        let p = Provider {
+            id: "a".into(), label: "A".into(), url: String::new(), api_key: String::new(),
+            signup: String::new(), needs_key: true, models: vec![("m".into(), "M".into())],
+            enabled: true, check_model: String::new(),
+        };
+        assert!(!judge_provider_health(&p).available);
+        let models = vec![
+            ModelInfo { id: FREE_AUTO_ID.into(), label: "F".into() },
+            ModelInfo { id: "a:m".into(), label: "M".into() },
+            ModelInfo { id: "claude:opus".into(), label: "O".into() },
+        ];
+        let mut h = HashMap::new();
+        h.insert("a".to_string(), judge_provider_health(&p));
+        let out = models_with_health(&models, &h, std::slice::from_ref(&p));
+        assert!(!out[0].available && !out[1].available);
+        assert!(out[2].available, "unprobed brains stay selectable");
+        let v = serde_json::to_value(&out[1]).unwrap();
+        assert_eq!(v["id"], "a:m");
+        assert_eq!(v["available"], false);
+    }
+
+    #[tokio::test]
+    async fn run_on_offline_bridge_names_the_fix() {
+        let dir = std::env::temp_dir().join(format!("duet-health-{}", Uuid::new_v4()));
+        let agent = DuetAgent::new(
+            AgentConfig {
+                brains: vec!["claude".into()],
+                claude_url: "http://127.0.0.1:1/turn".into(),
+                work_dir: dir.clone(),
+                ..Default::default()
+            },
+            Arc::new(|| false),
+        );
+        agent.probe_health().await;
+        assert!(agent.model_statuses().iter().all(|m| !m.available));
+        let mut msgs = vec![json!({"role": "user", "content": "hi"})];
+        let Err(err) = agent.call_llm("claude:sonnet", "s", &mut msgs, None, 0).await else {
+            panic!("expected an error");
+        };
+        assert!(err.to_string().contains("sudo systemctl restart duet-claude-bridge"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

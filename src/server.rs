@@ -165,7 +165,9 @@ pub fn create_agent(cfg: &Config) -> DuetAgent {
         checker: cfg.checker.clone(),
         check_retries: cfg.check_retries,
     };
-    DuetAgent::new(agent_cfg, Arc::new(|| lease::human_holds(None)))
+    let agent = DuetAgent::new(agent_cfg, Arc::new(|| lease::human_holds(None)));
+    agent.start_health_prober();
+    agent
 }
 
 /// Build the full `axum::Router` for the inkling-dots viewer and API.

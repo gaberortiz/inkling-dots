@@ -193,10 +193,20 @@ async function refreshChat() {
   stopBtn.disabled = !busy;
   sendBtn.disabled = false;
   drainQueue(st);
-  if (!modelsLoaded && data.models?.length) {
+  const modelsKey = (data.models || []).map(m => `${m.id}:${m.available !== false}:${m.reason || ''}`).join('|');
+  if (data.models?.length && modelsKey !== modelsLoaded) {
+    const keep = modelDirty ? model.value : data.model;
     model.innerHTML = '';
-    for (const m of data.models) { const o = el('option', null, m.label || m.id); o.value = m.id; model.append(o); }
-    model.value = data.model; modelsLoaded = true;
+    for (const m of data.models) {
+      const off = m.available === false;
+      const o = el('option', null, (m.label || m.id) + (off ? ` · offline: ${m.reason || 'unavailable'}` : ''));
+      o.value = m.id; o.disabled = off; model.append(o);
+    }
+    const ok = id => data.models.some(m => m.id === id && m.available !== false);
+    // Keep the current pick if usable; never auto-select an offline brain.
+    model.value = ok(keep) ? keep : (data.models.find(m => m.available !== false)?.id || keep);
+    if (model.value !== data.model) modelDirty = true;
+    modelsLoaded = modelsKey;
   } else if (!modelDirty && data.model && model.value !== data.model) model.value = data.model;
   model.disabled = busy;
 

@@ -884,8 +884,11 @@ const LOOP_PREFIX: &str = "Loop check";
 pub const LOOP_WINDOW: usize = 8;
 /// Identical calls within the window that earn a warning (results must also show no progress).
 pub const LOOP_NUDGE_AT: usize = 3;
-/// Identical calls within the window, after the warning, that stop the run.
+/// Identical calls within the window, after the warning, that count as still stuck.
 pub const LOOP_STOP_AT: usize = 5;
+/// Stuck repeats (after the first warning) tolerated before the run is stopped. Kept high:
+/// halting a workflow is far worse than a few wasted actions, so the guard mostly nudges.
+pub const LOOP_STOP_AFTER: usize = 12;
 
 /// Tools whose repetition is productive work, not a stuck loop (focus-mode quizzes and
 /// forms repeat them by design). They are never counted.
@@ -965,6 +968,8 @@ pub struct LoopGuard {
     /// Result text of each run of a call, in order, so repeats can be compared.
     results: HashMap<String, Vec<String>>,
     warned: bool,
+    /// Stuck repeats seen since the first warning.
+    stuck_hits: usize,
 }
 
 /// Classify a tool result against the previous result of the same call.
@@ -1016,11 +1021,19 @@ impl LoopGuard {
             }
             None => false,
         };
-        if self.warned && stuck && n >= LOOP_STOP_AT {
-            LoopAction::Stop(n)
-        } else if !self.warned && stuck && n >= LOOP_NUDGE_AT {
+        if !self.warned && stuck && n >= LOOP_NUDGE_AT {
             self.warned = true;
             LoopAction::Nudge(n)
+        } else if self.warned && stuck && n >= LOOP_STOP_AT {
+            self.stuck_hits += 1;
+            if self.stuck_hits >= LOOP_STOP_AFTER {
+                LoopAction::Stop(n)
+            } else if self.stuck_hits % 3 == 0 {
+                // Remind it again now and then instead of halting the workflow.
+                LoopAction::Nudge(n)
+            } else {
+                LoopAction::Continue
+            }
         } else {
             LoopAction::Continue
         }
@@ -1059,6 +1072,7 @@ impl LoopGuard {
         self.recent.clear();
         self.results.clear();
         self.warned = false;
+        self.stuck_hits = 0;
     }
 }
 
@@ -4039,7 +4053,17 @@ for line in sys.stdin:
         g.observe("run_python", &a, Some("1"));
         assert_eq!(g.record("run_python", &a), LoopAction::Continue);
         g.observe("run_python", &a, Some("1"));
-        assert_eq!(g.record("run_python", &a), LoopAction::Stop(5));
+        // Still stuck: the guard keeps going with occasional reminders and only stops
+        // after LOOP_STOP_AFTER stuck repeats.
+        let mut stopped_at = None;
+        for i in 1..=LOOP_STOP_AFTER {
+            g.observe("run_python", &a, Some("1"));
+            if let LoopAction::Stop(_) = g.record("run_python", &a) {
+                stopped_at = Some(i);
+                break;
+            }
+        }
+        assert_eq!(stopped_at, Some(LOOP_STOP_AFTER));
         g.reset();
         assert_eq!(g.record("run_python", &a), LoopAction::Continue);
     }
@@ -4098,11 +4122,12 @@ for line in sys.stdin:
 
     #[tokio::test]
     async fn loop_guard_stops_a_stuck_task() {
-        let (detail, seen) = run_checked_task(vec!["CALL"; 12], vec![], 1).await;
+        let (detail, seen) = run_checked_task(vec!["CALL"; 60], vec![], 1).await;
         assert_eq!(detail.summary.status, RunStatus::NeedsInput);
         assert!(detail.summary.result.starts_with("Stopped: kept repeating the same scroll call"), "{}", detail.summary.result);
         let scrolls = detail.events.iter().filter(|e| e.kind == "tool" && e.text.starts_with("scroll(")).count();
-        assert_eq!(scrolls, LOOP_STOP_AT);
+        // Only a long run of identical, no-progress repeats stops a workflow.
+        assert!(scrolls > LOOP_STOP_AT + LOOP_STOP_AFTER, "{scrolls}");
         assert!(detail.events.iter().any(|e| e.text.starts_with("Repeating the same step")));
         assert!(seen.is_empty(), "the checker must not run after a loop stop");
     }

@@ -308,6 +308,7 @@ add_instance() {
     export PATH="$HOME/.cargo/bin:$PATH"
     cargo build --release --manifest-path "$REPO/Cargo.toml"
   fi
+  [ -f "$REPO/app/static/novnc/core/rfb.js" ] || (cd "$REPO" && "$BIN_DIR/fetch-novnc")
   [ "$(sudo sed -n 's/^DUET_TRANSPORT=//p' "$ENV_FILE" | tail -1)" != ssh ] || say "The main instance uses a VM; extra instances use a Docker desktop."
   need_systemd
   local env=$INST_DIR/$name.env port=$PORT

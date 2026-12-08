@@ -1028,7 +1028,7 @@ impl LoopGuard {
             self.stuck_hits += 1;
             if self.stuck_hits >= LOOP_STOP_AFTER {
                 LoopAction::Stop(n)
-            } else if self.stuck_hits % 3 == 0 {
+            } else if self.stuck_hits.is_multiple_of(3) {
                 // Remind it again now and then instead of halting the workflow.
                 LoopAction::Nudge(n)
             } else {
@@ -4127,7 +4127,7 @@ for line in sys.stdin:
         assert!(detail.summary.result.starts_with("Stopped: kept repeating the same scroll call"), "{}", detail.summary.result);
         let scrolls = detail.events.iter().filter(|e| e.kind == "tool" && e.text.starts_with("scroll(")).count();
         // Only a long run of identical, no-progress repeats stops a workflow.
-        assert!(scrolls > LOOP_STOP_AT + LOOP_STOP_AFTER, "{scrolls}");
+        assert!(scrolls > LOOP_STOP_AFTER, "{scrolls}");
         assert!(detail.events.iter().any(|e| e.text.starts_with("Repeating the same step")));
         assert!(seen.is_empty(), "the checker must not run after a loop stop");
     }

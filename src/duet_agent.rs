@@ -36,7 +36,7 @@ You are Inkling Dots, an autonomous desktop & workflow assistant controlling Chr
 - ALWAYS call get_desktop_state first on every prompt before answering or acting, so you always see what is currently on the desktop screen.
 - Desktop / browser loop (Observe -> Act -> Verify):
   1. Coordinates are raw screen pixels (x 0..1280, y 0..800), never normalized 0..1000. Use delivery_mode='foreground' for clicks/typing, or launch_app(name='google-chrome', urls=[...]) to open URLs.
-  2. Verify every action with get_desktop_state. Never repeat the exact same failing click twice: adjust coordinates, scroll, use keyboard shortcuts (Tab/Enter/Ctrl+L), or run_python.
+  2. Be fast: each turn is slow, so do as much as you can per turn. Emit several tool calls in ONE turn when the next steps are predictable (e.g. click field, type_text, press_key Enter), and only call get_desktop_state after the sequence, not after every single action. Use press_key(key, repeat=N) instead of pressing the same key N times, and type_text(text, clear=true) to replace a field's contents instead of many BackSpaces. Never repeat the exact same failing click twice: adjust coordinates, scroll, use keyboard shortcuts (Tab/Enter/Ctrl+L), or run_python.
   3. Dismiss cookie banners/popups and wait() when pages are loading.
 - Vault, Connections & Memory:
   1. Check the Vault index and call vault_get(query) for saved logins, credit cards, or personal context BEFORE calling ask_human.
@@ -361,11 +361,12 @@ pub fn tools_schema() -> Value {
             "type": "function",
             "function": {
                 "name": "type_text",
-                "description": "Type text",
+                "description": "Type text. clear=true selects all and deletes the field's contents first.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "text": { "type": "string" },
+                        "clear": { "type": "boolean" },
                         "x": { "type": "integer" },
                         "y": { "type": "integer" }
                     },
@@ -377,11 +378,12 @@ pub fn tools_schema() -> Value {
             "type": "function",
             "function": {
                 "name": "press_key",
-                "description": "Press key",
+                "description": "Press key, optionally `repeat` times in a row (e.g. BackSpace x10)",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "key": { "type": "string" }
+                        "key": { "type": "string" },
+                        "repeat": { "type": "integer", "minimum": 1, "maximum": 100 }
                     },
                     "required": ["key"]
                 }
@@ -3353,6 +3355,41 @@ impl DuetAgent {
                         }),
                     )
                     .await?;
+            }
+            if mcp_args.remove("clear").and_then(|v| v.as_bool()).unwrap_or(false) {
+                let fg = |extra: Value| {
+                    let mut o = json!({"delivery_mode": "foreground", "scope": "desktop"});
+                    o.as_object_mut().unwrap().extend(extra.as_object().cloned().unwrap_or_default());
+                    o
+                };
+                mcp.call_tool("hotkey", fg(json!({"keys": ["ctrl", "a"]}))).await?;
+                mcp.call_tool("press_key", fg(json!({"key": "BackSpace"}))).await?;
+            }
+        }
+
+        if name == "press_key" {
+            let repeat = mcp_args
+                .remove("repeat")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(1)
+                .clamp(1, 100);
+            if repeat > 1 {
+                for _ in 0..repeat - 1 {
+                    if self.is_cancelled(kind, run_id).await {
+                        return Ok(vec![json!({ "type": "text", "text": "Cancelled by user." })]);
+                    }
+                    mcp.call_tool("press_key", Value::Object(mcp_args.clone())).await?;
+                }
+                let key = mcp_args.get("key").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let res = mcp.call_tool("press_key", Value::Object(mcp_args)).await?;
+                let mut out: Vec<Value> = Vec::new();
+                for item in res {
+                    if let McpContent::Text(t) = item {
+                        out.push(json!({ "type": "text", "text": t }));
+                    }
+                }
+                out.push(json!({ "type": "text", "text": format!("Pressed {key} {repeat} times.") }));
+                return Ok(out);
             }
         }
 

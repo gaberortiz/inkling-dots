@@ -455,3 +455,11 @@ html.embedded body { padding: 0; }
 /* Inside a worker frame the outer page already draws the window. */
 html.worker body { padding: 0; }
 .worker .app { height: 100vh; border-radius: 0; border: 0; box-shadow: none; }
+.worker-closed { position: relative; flex: none; margin-left: auto; }
+.worker-closed summary { list-style: none; cursor: pointer; height: 32px; display: inline-flex; align-items: center; padding: 0 12px; border-radius: 999px; color: var(--muted); font: 500 13px var(--font); }
+.worker-closed summary::-webkit-details-marker { display: none; }
+.worker-closed[open] summary { background: var(--surface); border: 1px solid var(--line); }
+.worker-closed-list { position: absolute; right: 0; top: 38px; z-index: 20; display: flex; flex-direction: column; min-width: 200px; padding: 6px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md); box-shadow: var(--shadow); }
+.worker-closed-list button { text-align: left; padding: 8px 10px; border: 0; border-radius: var(--r-sm); background: none; color: var(--ink); font: 500 13px var(--font); cursor: pointer; }
+.worker-closed-list button:hover { background: var(--raised); }
+.worker-strip { overflow: visible; }

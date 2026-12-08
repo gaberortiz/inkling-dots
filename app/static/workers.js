@@ -33,7 +33,7 @@ function init() {
   let busy = false;
 
   function show(id) {
-    active = workers.some((w) => w.id === id) ? id : 'main';
+    active = workers.some((w) => w.id === id && !w.closed) ? id : 'main';
     sessionStorage.setItem('dots-worker', active);
     root.classList.toggle('worker-open', active !== 'main');
     for (const f of frames.children) f.hidden = f.dataset.id !== active;
@@ -64,7 +64,7 @@ function init() {
       x.title = `Close ${label}`;
       x.onclick = async (ev) => {
         ev.stopPropagation();
-        if (!confirm(`Close ${label}? Its desktop stops; its chat history is kept.`)) return;
+        if (!confirm(`Close ${label}? It stops now; reopen it any time from Closed with its chat and files.`)) return;
         await call(`/api/workers/${id}`, { method: 'DELETE' }).catch((e) => alert(e.message));
         frames.querySelector(`[data-id="${id}"]`)?.remove();
         await refresh();
@@ -75,8 +75,35 @@ function init() {
     return b;
   }
 
+  function closedMenu() {
+    const closed = workers.filter((w) => w.closed);
+    if (!closed.length) return [];
+    const d = document.createElement('details');
+    d.className = 'worker-closed';
+    const sum = document.createElement('summary');
+    sum.textContent = `Closed (${closed.length})`;
+    d.append(sum);
+    const list = document.createElement('div');
+    list.className = 'worker-closed-list';
+    for (const w of closed) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = `Reopen ${w.name}`;
+      b.onclick = async () => {
+        d.open = false; busy = true; render();
+        try { await call(`/api/workers/${w.id}/reopen`, { method: 'POST' }); await refresh(); show(w.id); }
+        catch (e) { alert(e.message); }
+        busy = false; render();
+      };
+      list.append(b);
+    }
+    d.append(list);
+    return [d];
+  }
+
   function render() {
-    strip.replaceChildren(tab('main', 'Main'), ...workers.map((w) => tab(w.id, w.name, w)));
+    const open = workers.filter((w) => !w.closed);
+    strip.replaceChildren(tab('main', 'Main'), ...open.map((w) => tab(w.id, w.name, w)));
     const add = document.createElement('button');
     add.className = 'worker-add';
     add.type = 'button';
@@ -91,7 +118,7 @@ function init() {
       } catch (e) { alert(e.message); }
       busy = false; render();
     };
-    strip.append(add);
+    strip.append(add, ...closedMenu());
   }
 
   async function refresh() {

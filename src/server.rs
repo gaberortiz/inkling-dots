@@ -205,6 +205,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/static/{*path}", get(handle_static))
         .route("/api/workers", get(handle_workers_list).post(handle_workers_create))
         .route("/api/workers/{id}", axum::routing::delete(handle_workers_delete))
+        .route("/api/workers/{id}/reopen", post(handle_workers_reopen))
         .route("/w/{id}", get(handle_worker_root_redirect))
         .route("/w/{id}/", any(handle_worker_proxy_root))
         .route("/w/{id}/{*rest}", any(handle_worker_proxy))
@@ -2005,9 +2006,16 @@ async fn handle_workers_create(
 }
 
 async fn handle_workers_delete(State(state): State<AppState>, Path(id): Path<String>) -> Response {
-    match state.workers.remove(&id).await {
+    match state.workers.close(&id).await {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(e) => (StatusCode::NOT_FOUND, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+async fn handle_workers_reopen(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    match state.workers.reopen(&id).await {
+        Ok(w) => Json(json!({ "worker": w })).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
     }
 }
 

@@ -29,6 +29,9 @@ pub struct WorkerInfo {
     pub id: String,
     pub name: String,
     pub port: u16,
+    /// Closed workers keep their chat and desktop files and can be reopened.
+    #[serde(default)]
+    pub closed: bool,
 }
 
 struct Worker {
@@ -48,6 +51,7 @@ pub struct WorkerManager {
 pub struct WorkerStatus {
     pub id: String,
     pub name: String,
+    pub closed: bool,
     pub running: bool,
 }
 
@@ -88,7 +92,7 @@ impl WorkerManager {
         self.cfg.state_dir.join("workers").join(id)
     }
 
-    /// Start every remembered worker (called once at startup, in the background).
+    /// Load every remembered worker and start the open ones (once, at startup, in the background).
     pub async fn restore(self: &Arc<Self>) {
         if !self.enabled() {
             return;
@@ -97,12 +101,16 @@ impl WorkerManager {
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
-        // All at once: each start waits for its own desktop.
-        let starts = saved.into_iter().map(|info| {
+        // The whole list is in memory before anything starts, so saving never drops an entry.
+        self.workers
+            .lock()
+            .await
+            .extend(saved.iter().cloned().map(|info| Worker { info, child: None }));
+        let starts = saved.into_iter().filter(|w| !w.closed).map(|info| {
             let me = Arc::clone(self);
             async move {
                 let id = info.id.clone();
-                if let Err(e) = me.start(info, false).await {
+                if let Err(e) = me.start(&id).await {
                     warn!("worker {id} did not start: {e}");
                 }
             }
@@ -117,6 +125,7 @@ impl WorkerManager {
         }
     }
 
+    /// Open and closed workers, in number order (w1, w2, ... w10).
     pub async fn list(&self) -> Vec<WorkerStatus> {
         let mut workers = self.workers.lock().await;
         let mut list: Vec<WorkerStatus> = workers
@@ -124,16 +133,33 @@ impl WorkerManager {
             .map(|w| WorkerStatus {
                 id: w.info.id.clone(),
                 name: w.info.name.clone(),
+                closed: w.info.closed,
                 running: w.child.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None))),
             })
             .collect();
-        // Tabs keep their order however the workers came up: w1, w2, ... w10.
         list.sort_by_key(|w| (w.id.len(), w.id.clone()));
         list
     }
 
     pub async fn port_of(&self, id: &str) -> Option<u16> {
-        self.workers.lock().await.iter().find(|w| w.info.id == id).map(|w| w.info.port)
+        self.workers
+            .lock()
+            .await
+            .iter()
+            .find(|w| w.info.id == id && !w.info.closed)
+            .map(|w| w.info.port)
+    }
+
+    /// The next worker number: never one used before, so a new worker never inherits the chat
+    /// or desktop of a closed one.
+    fn next_number(&self, workers: &[Worker]) -> u32 {
+        let num = |id: &str| id.strip_prefix('w').and_then(|n| n.parse::<u32>().ok());
+        let on_disk = std::fs::read_dir(self.cfg.state_dir.join("workers"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| num(&e.file_name().to_string_lossy()));
+        workers.iter().filter_map(|w| num(&w.info.id)).chain(on_disk).max().unwrap_or(0) + 1
     }
 
     /// Create a new worker with its own desktop and start it.
@@ -141,59 +167,88 @@ impl WorkerManager {
         if !self.enabled() {
             anyhow::bail!("workers are turned off here");
         }
-        let info = {
-            let workers = self.workers.lock().await;
-            if workers.len() >= self.max {
-                anyhow::bail!("at most {} workers (DUET_MAX_WORKERS)", self.max);
+        let id = {
+            let mut workers = self.workers.lock().await;
+            if workers.iter().filter(|w| !w.info.closed).count() >= self.max {
+                anyhow::bail!("at most {} open workers (DUET_MAX_WORKERS)", self.max);
             }
-            let mut n = 1;
-            while workers.iter().any(|w| w.info.id == format!("w{n}")) {
-                n += 1;
-            }
+            let n = self.next_number(&workers);
             let id = format!("w{n}");
             let used: Vec<u16> = workers.iter().map(|w| w.info.port).collect();
             let port = free_port(&used)?;
             let name = name.trim();
             let name = if name.is_empty() { format!("Worker {n}") } else { name.chars().take(40).collect() };
-            WorkerInfo { id, name, port }
+            workers.push(Worker { info: WorkerInfo { id: id.clone(), name, port, closed: false }, child: None });
+            self.save(&workers).await;
+            id
         };
-        let status = WorkerStatus { id: info.id.clone(), name: info.name.clone(), running: true };
-        self.start(info, true).await?;
-        Ok(status)
+        if let Err(e) = self.start(&id).await {
+            let mut workers = self.workers.lock().await;
+            workers.retain(|w| w.info.id != id);
+            self.save(&workers).await;
+            return Err(e);
+        }
+        Ok(self.list().await.into_iter().find(|w| w.id == id).expect("just added"))
     }
 
-    /// `persist`: write the list now. Restoring does not, so a worker still starting is not dropped.
-    async fn start(self: &Arc<Self>, info: WorkerInfo, persist: bool) -> anyhow::Result<()> {
-        let container = self.container(&info.id);
-        ensure_desktop(&container, &info.id).await?;
-        let state = self.state_dir(&info.id);
+    /// Start (or restart) a worker already in the list.
+    async fn start(self: &Arc<Self>, id: &str) -> anyhow::Result<()> {
+        let info = {
+            let workers = self.workers.lock().await;
+            workers.iter().find(|w| w.info.id == id).map(|w| w.info.clone())
+        }
+        .ok_or_else(|| anyhow::anyhow!("no worker {id}"))?;
+        let container = self.container(id);
+        ensure_desktop(&container, id).await?;
+        let state = self.state_dir(id);
         std::fs::create_dir_all(&state)?;
         let child = spawn_child(&self.cfg, &info, &container, &state)?;
-        info!("worker {} ({}) on 127.0.0.1:{} with desktop {container}", info.id, info.name, info.port);
+        info!("worker {id} ({}) on 127.0.0.1:{} with desktop {container}", info.name, info.port);
         let mut workers = self.workers.lock().await;
-        workers.retain(|w| w.info.id != info.id);
-        workers.push(Worker { info, child: Some(child) });
-        if persist {
-            self.save(&workers).await;
+        if let Some(w) = workers.iter_mut().find(|w| w.info.id == id) {
+            w.child = Some(child);
         }
         Ok(())
     }
 
-    /// Stop a worker and remove its desktop container. Its chat history and the desktop's home
-    /// volume are kept, so a worker of the same id picks them up again.
-    pub async fn remove(&self, id: &str) -> anyhow::Result<()> {
+    /// Close a worker: its agent stops and its desktop container goes away, and it moves to the
+    /// closed list. Its chat, tasks and desktop home volume are kept for [`Self::reopen`].
+    pub async fn close(&self, id: &str) -> anyhow::Result<()> {
         let mut workers = self.workers.lock().await;
-        let Some(pos) = workers.iter().position(|w| w.info.id == id) else {
-            anyhow::bail!("no worker {id}");
-        };
-        let mut w = workers.remove(pos);
+        let w = workers
+            .iter_mut()
+            .find(|w| w.info.id == id && !w.info.closed)
+            .ok_or_else(|| anyhow::anyhow!("no open worker {id}"))?;
         if let Some(mut c) = w.child.take() {
             let _ = c.kill().await;
         }
+        w.info.closed = true;
         self.save(&workers).await;
         drop(workers);
         let _ = Command::new("docker").args(["rm", "-f", &self.container(id)]).output().await;
         Ok(())
+    }
+
+    /// Reopen a closed worker with its chat, tasks and desktop files as they were.
+    pub async fn reopen(self: &Arc<Self>, id: &str) -> anyhow::Result<WorkerStatus> {
+        {
+            let mut workers = self.workers.lock().await;
+            if workers.iter().filter(|w| !w.info.closed).count() >= self.max {
+                anyhow::bail!("at most {} open workers (DUET_MAX_WORKERS)", self.max);
+            }
+            let used: Vec<u16> = workers.iter().filter(|w| w.info.id != id).map(|w| w.info.port).collect();
+            let w = workers
+                .iter_mut()
+                .find(|w| w.info.id == id && w.info.closed)
+                .ok_or_else(|| anyhow::anyhow!("no closed worker {id}"))?;
+            w.info.closed = false;
+            if used.contains(&w.info.port) {
+                w.info.port = free_port(&used)?;
+            }
+            self.save(&workers).await;
+        }
+        self.start(id).await?;
+        Ok(self.list().await.into_iter().find(|w| w.id == id).expect("listed"))
     }
 
     /// Stop every child (their containers keep running, ready for the next start).

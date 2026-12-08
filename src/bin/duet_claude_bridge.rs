@@ -6,6 +6,9 @@
 //! - `GET /usage` -> `{ok, plan, bars: [{label, used_pct, resets_at}]}` from the Claude Plan's
 //!   own usage endpoint, read with the sign-in the `claude` CLI already keeps.
 
+#[path = "../bridge_util.rs"]
+mod bridge_util;
+
 use std::{
     collections::HashMap,
     env,
@@ -190,14 +193,7 @@ fn expand_tilde(path: &str) -> PathBuf {
 }
 
 fn which_in_path(bin: &str) -> Option<String> {
-    let path_var = env::var_os("PATH")?;
-    for dir in env::split_paths(&path_var) {
-        let candidate = dir.join(bin);
-        if candidate.is_file() {
-            return Some(candidate.to_string_lossy().into_owned());
-        }
-    }
-    None
+    bridge_util::find_bin(bin)
 }
 
 fn current_uid() -> u32 {
@@ -208,6 +204,7 @@ fn current_uid() -> u32 {
 
 fn clean_env() -> HashMap<String, String> {
     let mut env_map: HashMap<String, String> = env::vars().collect();
+    env_map.insert("PATH".to_string(), bridge_util::child_path(""));
     for key in ["SSH_CLIENT", "SSH_TTY", "SSH_CONNECTION"] {
         env_map.remove(key);
     }
@@ -438,6 +435,7 @@ async fn handle_turn(
 
 #[tokio::main]
 async fn main() {
+    inkling_dots::cli_path::widen_path();
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()

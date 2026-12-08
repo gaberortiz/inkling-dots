@@ -12,3 +12,4 @@ pub mod server;
 pub mod teaching;
 pub mod vault;
 pub mod workers;
+pub mod cli_path;

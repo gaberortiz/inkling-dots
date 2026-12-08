@@ -5,6 +5,9 @@
 //! - `POST /turn` {prompt, conversation_id?, screenshot_b64?} -> {conversation_id, structured_output, response, model}
 //! - `POST /reset` {conversation_id} -> {ok: true}
 
+#[path = "../bridge_util.rs"]
+mod bridge_util;
+
 use std::{
     collections::HashMap,
     env,
@@ -134,14 +137,18 @@ struct ResetRequest {
 }
 
 fn which_in_path(bin: &str) -> Option<String> {
-    let path_var = env::var_os("PATH")?;
-    for dir in env::split_paths(&path_var) {
-        let candidate = dir.join(bin);
-        if candidate.is_file() {
-            return Some(candidate.to_string_lossy().into_owned());
-        }
-    }
-    None
+    bridge_util::find_bin(bin)
+}
+
+/// tmux runs the command with the tmux *server's* environment, so pass PATH
+/// explicitly: freebuff is a `#!/usr/bin/env node` script that needs node.
+fn freebuff_launch_cmd(bin: &str, work: &Path) -> String {
+    format!(
+        "env PATH={} {} --cwd {}",
+        bridge_util::shell_quote(&bridge_util::child_path(bin)),
+        bridge_util::shell_quote(bin),
+        bridge_util::shell_quote(&work.to_string_lossy())
+    )
 }
 
 fn random_conv_id() -> String {
@@ -262,7 +269,7 @@ async fn start_session(cfg: &BridgeConfig) -> Result<Session, String> {
     )
     .map_err(|e| format!("failed to write README.md: {e}"))?;
 
-    let launch_cmd = format!("{} --cwd {}", cfg.freebuff_bin, work.display());
+    let launch_cmd = freebuff_launch_cmd(&cfg.freebuff_bin, &work);
     let work_str = work.to_string_lossy().into_owned();
     tmux(
         &[
@@ -550,6 +557,7 @@ fn build_router(state: AppState) -> Router {
 
 #[tokio::main]
 async fn main() {
+    inkling_dots::cli_path::widen_path();
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()

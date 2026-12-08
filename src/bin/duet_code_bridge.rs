@@ -8,6 +8,9 @@
 //! - `CODE_AGENTS` `name=command` pairs, comma-separated (default `claude=claude,codex=codex,freebuff=freebuff,opencode=opencode,gemini=gemini`)
 //! - `CODE_ALLOW_SHELL=1` also offer a plain `bash -l` session (`shell`)
 
+#[path = "../bridge_util.rs"]
+mod bridge_util;
+
 use std::{
     collections::{HashMap, HashSet},
     env,
@@ -250,14 +253,7 @@ fn first_command_token(cmd: &str) -> Option<String> {
 }
 
 fn which_in_path(bin: &str) -> Option<String> {
-    let path_var = env::var_os("PATH")?;
-    for dir in env::split_paths(&path_var) {
-        let candidate = dir.join(bin);
-        if candidate.is_file() {
-            return Some(candidate.to_string_lossy().into_owned());
-        }
-    }
-    None
+    bridge_util::find_bin(bin)
 }
 
 fn available_agents(agents: &[(String, String)]) -> Vec<AgentInfo> {

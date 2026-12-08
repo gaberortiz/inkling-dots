@@ -4,6 +4,9 @@
 //! - `GET /health` -> `{"ok": true}`
 //! - `POST /turn` -> `{conversation_id, structured_output, response}`
 
+#[path = "../bridge_util.rs"]
+mod bridge_util;
+
 use std::{
     collections::HashMap,
     env,
@@ -113,14 +116,7 @@ fn expand_tilde(path: &str) -> PathBuf {
 }
 
 fn which_in_path(bin: &str) -> Option<String> {
-    let path_var = env::var_os("PATH")?;
-    for dir in env::split_paths(&path_var) {
-        let candidate = dir.join(bin);
-        if candidate.is_file() {
-            return Some(candidate.to_string_lossy().into_owned());
-        }
-    }
-    None
+    bridge_util::find_bin(bin)
 }
 
 fn current_uid() -> u32 {
@@ -131,6 +127,7 @@ fn current_uid() -> u32 {
 
 fn clean_env() -> HashMap<String, String> {
     let mut env_map: HashMap<String, String> = env::vars().collect();
+    env_map.insert("PATH".to_string(), bridge_util::child_path(""));
     for key in ["SSH_CLIENT", "SSH_TTY", "SSH_CONNECTION"] {
         env_map.remove(key);
     }
@@ -358,10 +355,12 @@ async fn handle_turn(
     }
 
     if parsed.structured_output.is_none() && !parsed.response_text.trim().is_empty() {
-        if let Ok(val) = serde_json::from_str::<Value>(parsed.response_text.trim()) {
+        if let Some(val) = bridge_util::parse_json_loose(&parsed.response_text) {
             parsed.structured_output = Some(val);
         }
     }
+    // agy sometimes stuffs the whole reply JSON into `content` as a string.
+    parsed.structured_output = parsed.structured_output.map(bridge_util::unwrap_nested_reply);
 
     Json(TurnResponse {
         conversation_id: parsed.conversation_id,
@@ -381,6 +380,7 @@ fn build_router(cfg: BridgeConfig) -> Router {
 
 #[tokio::main]
 async fn main() {
+    inkling_dots::cli_path::widen_path();
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()

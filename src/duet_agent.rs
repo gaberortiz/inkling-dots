@@ -45,6 +45,7 @@ You are Inkling Dots, an autonomous desktop & workflow assistant controlling Chr
 - Progress & Human handoff:
   1. Keep working until the full job is done. Call checkpoint(summary) after finishing each subtask to compact context and reset your step counter.
   2. Only call ask_human for things only the user can do (2FA, CAPTCHA, missing credentials, payment confirmation, or ambiguous choices).
+- Multi-agent: for big jobs with independent parts, delegate_task(task, worker_name?) deploys another agent with its own desktop; poll check_delegate(worker_id) (wait between checks) and collect its result.
 - Use run_python for exact math, parsing, or data processing. Be concise.
 - When replying without tool calls, you may end with one last line `Suggestions: first | second | third`: 2-3 short replies the user is likely to send next.";
 
@@ -501,6 +502,35 @@ pub fn tools_schema() -> Value {
                         "query": { "type": "string", "description": "Label, site/domain, username, or vault entry id" }
                     },
                     "required": ["query"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "delegate_task",
+                "description": "Deploy another Dots agent (a worker with its own desktop) on a self-contained task. Returns its worker_id; it runs in parallel. Pass worker_name to reuse an idle worker of that name.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "task": { "type": "string", "description": "Complete instructions; the worker sees nothing else" },
+                        "worker_name": { "type": "string", "description": "Optional worker name to create or reuse" }
+                    },
+                    "required": ["task"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "check_delegate",
+                "description": "Status and latest result of the task delegated to a worker. done=true means finished; otherwise wait() and check again.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "worker_id": { "type": "string" }
+                    },
+                    "required": ["worker_id"]
                 }
             }
         },
@@ -1548,6 +1578,8 @@ pub struct DuetAgent {
     usage: Arc<std::sync::Mutex<HashMap<String, BrainUsage>>>,
     /// Provider the Free (auto) brain used last; it starts there next turn.
     free_cursor: Arc<std::sync::atomic::AtomicUsize>,
+    /// How this agent deploys other agents (set by the server once workers are known).
+    delegator: Arc<std::sync::OnceLock<crate::delegate::Delegator>>,
 }
 
 fn load_tasks_from_disk(path: &PathBuf) -> HashMap<String, Run> {
@@ -1662,6 +1694,7 @@ impl DuetAgent {
             chat_file,
             usage: Arc::new(std::sync::Mutex::new(HashMap::new())),
             free_cursor: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            delegator: Arc::new(std::sync::OnceLock::new()),
         }
     }
 
@@ -1669,6 +1702,11 @@ impl DuetAgent {
         if let Some(path) = &self.chat_file {
             write_private_json(path, chat);
         }
+    }
+
+    /// Let this agent deploy other agents through `d` (first call wins).
+    pub fn set_delegator(&self, d: crate::delegate::Delegator) {
+        let _ = self.delegator.set(d);
     }
 
     /// Access the shared Vault store.
@@ -3237,6 +3275,30 @@ impl DuetAgent {
             };
             return Ok(vec![json!({ "type": "text", "text": text })]);
         }
+        if name == "delegate_task" || name == "check_delegate" {
+            let text = match self.delegator.get() {
+                None => "Error: delegation is not available here (workers need Docker and the desktop image).".to_string(),
+                Some(d) => {
+                    let res = if name == "delegate_task" {
+                        let task = args.get("task").and_then(|v| v.as_str()).unwrap_or("");
+                        let wn = args.get("worker_name").and_then(|v| v.as_str());
+                        d.delegate(task, wn).await
+                    } else {
+                        let id = args.get("worker_id").and_then(|v| v.as_str()).unwrap_or("");
+                        if crate::delegate::valid_worker_id(id) {
+                            d.check(id).await
+                        } else {
+                            Err(anyhow::anyhow!("invalid worker_id {id:?}"))
+                        }
+                    };
+                    match res {
+                        Ok(v) => serde_json::to_string_pretty(&v).unwrap_or_else(|_| v.to_string()),
+                        Err(e) => format!("Error: {e}"),
+                    }
+                }
+            };
+            return Ok(vec![json!({ "type": "text", "text": text })]);
+        }
         if name == "vault_get" {
             let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
             let matches = self.vault.find_for_agent(query);
@@ -3580,12 +3642,13 @@ mod tests {
 
         let tools = tools_schema();
         let arr = tools.as_array().unwrap();
-        assert_eq!(arr.len(), 15);
+        assert_eq!(arr.len(), 17);
         let names: Vec<&str> = arr
             .iter()
             .map(|t| t["function"]["name"].as_str().unwrap())
             .collect();
         assert!(names.contains(&"get_desktop_state"));
+        assert!(names.contains(&"delegate_task") && names.contains(&"check_delegate"));
         assert!(names.contains(&"checkpoint"));
         assert!(names.contains(&"ask_human"));
         assert!(names.contains(&"vault_get"));

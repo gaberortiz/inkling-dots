@@ -120,6 +120,9 @@ impl AppState {
 
         let static_cache = Arc::new(load_static_cache(&config.app_dir.join("static")));
         let workers = Arc::new(WorkerManager::new(config.clone()));
+        if let Some(d) = crate::delegate::Delegator::from_env(&workers) {
+            agent.set_delegator(d);
+        }
 
         Self {
             config,
@@ -153,7 +156,7 @@ pub fn create_agent(cfg: &Config) -> DuetAgent {
         providers: cfg.providers.clone(),
         python: "python3".to_string(),
         work_dir: cfg.work_dir.clone(),
-        vault_path: Some(cfg.state_dir.join("vault.json")),
+        vault_path: Some(cfg.shared_state_dir.join("vault.json")),
         connections_path: Some(cfg.state_dir.join("connections.json")),
         memory_path: Some(cfg.state_dir.join("memory.json")),
         tasks_path: Some(cfg.state_dir.join("tasks.json")),
@@ -203,6 +206,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/ws", get(handle_ws_display))
         .route("/websockify", get(handle_ws_display))
         .route("/static/{*path}", get(handle_static))
+        .route("/api/internal/delegate", post(handle_internal_delegate))
+        .route("/api/internal/delegate/{id}", get(handle_internal_delegate_check))
+        .route("/api/internal/task", post(handle_internal_task))
+        .route("/api/internal/task/{id}", get(handle_internal_task_get))
         .route("/api/workers", get(handle_workers_list).post(handle_workers_create))
         .route("/api/workers/{id}", axum::routing::delete(handle_workers_delete))
         .route("/api/workers/{id}/reopen", post(handle_workers_reopen))
@@ -388,6 +395,22 @@ async fn auth_middleware(
     mut req: Request<Body>,
     next: Next,
 ) -> Response {
+    // Parent <-> worker calls over loopback carry the shared delegate token instead of a
+    // session, and skip the Host/Origin/CSRF checks meant for browsers.
+    if req.uri().path().starts_with("/api/internal/") {
+        let token = state.workers.delegate_token();
+        let ok = req
+            .headers()
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .is_some_and(|t| !token.is_empty() && constant_time_eq(t.as_bytes(), token.as_bytes()));
+        if !ok {
+            return (StatusCode::UNAUTHORIZED, "Delegate token required").into_response();
+        }
+        return next.run(req).await;
+    }
+
     let host = req
         .headers()
         .get(header::HOST)
@@ -2241,4 +2264,51 @@ async fn worker_ws_bridge(
         let _ = down_tx.close().await;
     };
     tokio::select! { _ = to_worker => {}, _ = to_browser => {} }
+}
+
+#[derive(Deserialize)]
+struct DelegateReq {
+    task: String,
+    #[serde(default)]
+    worker_name: Option<String>,
+}
+
+/// A worker child (or anything holding the delegate token) deploys another worker.
+async fn handle_internal_delegate(State(state): State<AppState>, Json(body): Json<DelegateReq>) -> Response {
+    match state.workers.delegate(&body.task, body.worker_name.as_deref()).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+async fn handle_internal_delegate_check(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    match state.workers.check(&id).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => (StatusCode::NOT_FOUND, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct InternalTaskReq {
+    prompt: String,
+    #[serde(default)]
+    title: Option<String>,
+}
+
+/// The parent hands this (worker) agent a task, like the UI's `POST /api/duet/tasks`.
+async fn handle_internal_task(State(state): State<AppState>, Json(body): Json<InternalTaskReq>) -> Response {
+    match state.agent.create_task(&body.prompt, body.title.as_deref(), None, false).await {
+        Ok(t) => Json(json!(t)).into_response(),
+        Err(e) => {
+            let (code, v) = agent_error_response(e);
+            (code, Json(v)).into_response()
+        }
+    }
+}
+
+async fn handle_internal_task_get(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    match state.agent.get_task(&id).await {
+        Ok(t) => Json(t).into_response(),
+        Err(_) => (StatusCode::NOT_FOUND, Json(json!({ "error": "No such task" }))).into_response(),
+    }
 }

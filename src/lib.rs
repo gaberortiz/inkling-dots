@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod config;
 pub mod connections;
+pub mod delegate;
 pub mod duet_agent;
 pub mod hermes_constants;
 pub mod lease;

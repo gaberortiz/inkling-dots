@@ -333,7 +333,7 @@ async fn ensure_desktop(container: &str, id: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn spawn_child(cfg: &Config, info: &WorkerInfo, container: &str, state: &PathBuf) -> anyhow::Result<Child> {
+fn spawn_child(cfg: &Config, info: &WorkerInfo, container: &str, state: &std::path::Path) -> anyhow::Result<Child> {
     let exe = std::env::current_exe()?;
     let instance = if cfg.instance.is_empty() {
         info.id.clone()

@@ -18,7 +18,7 @@ sudo cp -a "$DEST" "$backup"
 echo "Backed up to $backup"
 sudo install -m 755 "$REPO/target/release/inkling-dots" "$DEST/inkling-dots"
 cd "$REPO/app"
-sudo install -m 644 static/index.html static/style.css static/viewer.js static/duet-ui.js static/login.html static/login.css static/login.js "$DEST/static/"
+sudo install -m 644 static/index.html static/style.css static/viewer.js static/duet-ui.js static/login.html static/login.css static/login.js static/workers.js "$DEST/static/"
 sudo install -d /etc/systemd/system/agent-hub-desktop-viewer.service.d
 # The pre-rename drop-in sorts after inkling-dots.conf and would keep starting the old binary.
 sudo rm -f /etc/systemd/system/agent-hub-desktop-viewer.service.d/inkling-duet.conf

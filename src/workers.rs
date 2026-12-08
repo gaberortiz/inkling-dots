@@ -97,12 +97,17 @@ impl WorkerManager {
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
-        for info in saved {
-            let id = info.id.clone();
-            if let Err(e) = self.start(info).await {
-                warn!("worker {id} did not start: {e}");
+        // All at once: each start waits for its own desktop.
+        let starts = saved.into_iter().map(|info| {
+            let me = Arc::clone(self);
+            async move {
+                let id = info.id.clone();
+                if let Err(e) = me.start(info).await {
+                    warn!("worker {id} did not start: {e}");
+                }
             }
-        }
+        });
+        futures_util::future::join_all(starts).await;
     }
 
     async fn save(&self, workers: &[Worker]) {
@@ -233,7 +238,7 @@ async fn ensure_desktop(container: &str, id: &str) -> anyhow::Result<()> {
     }
     // Wait for the desktop's display socket so the first viewer connects at once.
     let probe = format!("test -S {}", shell_quote("/home/hermes/.agent-desktop/rfb.sock"));
-    for _ in 0..60 {
+    for _ in 0..30 {
         let ok = Command::new("docker")
             .args(["exec", "-u", "hermes", container, "sh", "-c", &probe])
             .stdout(Stdio::null())
